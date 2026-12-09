@@ -1,0 +1,55 @@
+{
+  "name": "data-plotter",
+  "displayName": "Data Plotter",
+  "description": "Open a CSV file as a plot: first column is X, the rest are Y.",
+  "version": "0.1.0",
+  "publisher": "harsh-patches",
+  "license": "MIT",
+  "icon": "icon.png",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Visualization", "Data Science"],
+  "main": "./extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "commands": [
+      { "command": "dataPlotter.plot", "title": "Data Plotter: Plot File", "icon": "$(graph-line)" },
+      { "command": "dataPlotter.toggleDefault", "title": "Data Plotter: Open CSV Files as Plots by Default (toggle)" }
+    ],
+    "menus": {
+      "explorer/context": [
+        { "command": "dataPlotter.plot", "when": "resourceExtname =~ /^\\.(csv|tsv|dat|txt)$/i", "group": "navigation@9" }
+      ],
+      "editor/title": [
+        { "command": "dataPlotter.plot", "when": "resourceExtname =~ /^\\.(csv|tsv|dat)$/i && activeCustomEditorId != 'dataPlotter.plot'", "group": "navigation" }
+      ]
+    },
+    "keybindings": [
+      { "command": "dataPlotter.plot", "key": "ctrl+alt+p", "mac": "cmd+alt+p" }
+    ],
+    "customEditors": [
+      {
+        "viewType": "dataPlotter.plot",
+        "displayName": "Data Plotter Plot",
+        "selector": [
+          { "filenamePattern": "*.csv" },
+          { "filenamePattern": "*.tsv" },
+          { "filenamePattern": "*.dat" },
+          { "filenamePattern": "*.txt" }
+        ],
+        "priority": "option"
+      }
+    ],
+    "configuration": {
+      "title": "Data Plotter",
+      "properties": {
+        "dataPlotter.theme": {
+          "type": "string",
+          "enum": ["light", "dark", "auto"],
+          "enumDescriptions": ["White background, like matplotlib.", "Dark background.", "Follow the VS Code colour theme."],
+          "default": "light",
+          "description": "Colours used for every plot. Also switched by the Theme button on the plot toolbar."
+        }
+      }
+    }
+  }
+}

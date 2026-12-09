@@ -1,0 +1,668 @@
+// Data Plotter — everything the plot page does: read the CSV text, draw it with uPlot, the Options dialog.
+(() => {
+    'use strict';
+    const vscode = acquireVsCodeApi();
+    const $ = (id) => document.getElementById(id);
+    const ROW = '#row'; // X choice "Row index"
+    const SEP = '::'; // key of a column from another file: "<file name>::<column>"
+    const PALETTE = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf'];
+    const THEMES = {
+        light: { bg: '#ffffff', fg: '#1f1f1f', axis: '#000000', grid: '#e0e0e0' },
+        dark: { bg: '#1e1e1e', fg: '#d4d4d4', axis: '#ffffff', grid: '#3a3a3a' }
+    };
+
+    let files = []; // [{path, name, table: {names, cols, rows}, error}] — files[0] is the file being plotted
+    let computed = {}; // name -> Float64Array, from opt.computed
+    let opt = null; // every choice made in Options (this is what "Save to workspace" stores)
+    let saved; // options stored for this file name, if any
+    let themeSetting = 'light';
+    let charts = [];
+    let view = null; // {min, max} while zoomed in, null at the home range
+    let busy = false; // true while we set scales ourselves
+    let live = false;
+    let tab = 'Data';
+
+    // ---------------------------------------------------------------- data
+
+    /** Text of a CSV / TSV / whitespace-separated file -> numeric columns. Columns without any number are dropped. */
+    function parseTable(text) {
+        let lines = text.split(/\r?\n/).filter((l) => l.trim() !== '');
+        let headerLine = null;
+        if (lines.length && lines[0].trim().startsWith('#')) {
+            headerLine = lines[0].replace(/^\s*#\s*/, ''); // np.savetxt writes "# a,b,c"
+        }
+        lines = lines.filter((l) => !l.trim().startsWith('#'));
+        if (!lines.length) {
+            return { names: [], cols: [], rows: 0 };
+        }
+        const probe = lines[Math.min(1, lines.length - 1)];
+        const delim = [',', '\t', ';'].sort((a, b) => probe.split(b).length - probe.split(a).length)[0];
+        const split = probe.includes(delim)
+            ? (l) => l.split(delim).map((c) => c.trim().replace(/^"(.*)"$/, '$1'))
+            : (l) => l.trim().split(/\s+/);
+        const isNum = (c) => c !== '' && !isNaN(Number(c));
+        if (headerLine === null && split(lines[0]).some((c) => c !== '' && !isNum(c))) {
+            headerLine = lines.shift();
+        }
+        const width = Math.max(split(lines[0] || '').length, headerLine ? split(headerLine).length : 0);
+        const raw = Array.from({ length: width }, () => new Float64Array(lines.length));
+        for (let r = 0; r < lines.length; r++) {
+            const cells = split(lines[r]);
+            for (let c = 0; c < width; c++) {
+                const v = cells[c];
+                raw[c][r] = v === undefined || v === '' ? NaN : Number(v);
+            }
+        }
+        const header = headerLine ? split(headerLine) : [];
+        const names = [];
+        const cols = [];
+        raw.forEach((col, c) => {
+            if (col.every((v) => v !== v)) {
+                return; // empty or text column
+            }
+            let name = header[c] || 'col' + (c + 1);
+            while (names.includes(name)) {
+                name += '_';
+            }
+            names.push(name);
+            cols.push(col);
+        });
+        return { names, cols, rows: lines.length };
+    }
+
+    const main = () => files[0].table;
+    const mainNames = () => [...main().names, ...opt.computed.map((c) => c.name).filter((n) => computed[n])];
+    /** Every series that can be ticked as Y. */
+    function allKeys() {
+        const keys = mainNames();
+        files.slice(1).forEach((f) => f.table.names.forEach((n) => keys.push(f.name + SEP + n)));
+        return keys;
+    }
+    /** Which file a series key belongs to, and its values. */
+    function columnOf(key) {
+        if (computed[key]) {
+            return { file: 0, y: computed[key] };
+        }
+        const i = main().names.indexOf(key);
+        if (i >= 0) {
+            return { file: 0, y: main().cols[i] };
+        }
+        for (let f = 1; f < files.length; f++) {
+            const prefix = files[f].name + SEP;
+            const c = key.startsWith(prefix) ? files[f].table.names.indexOf(key.slice(prefix.length)) : -1;
+            if (c >= 0) {
+                return { file: f, y: files[f].table.cols[c] };
+            }
+        }
+        return null;
+    }
+    /** X values for a file: the chosen column (same name in other files, else their first column) or the row number. */
+    function xOf(f) {
+        const t = files[f].table;
+        if (opt.x !== ROW) {
+            if (f === 0 && computed[opt.x]) {
+                return computed[opt.x];
+            }
+            const i = t.names.indexOf(opt.x);
+            if (i >= 0 || t.cols.length) {
+                return t.cols[Math.max(i, 0)];
+            }
+        }
+        return Float64Array.from({ length: t.rows }, (_, i) => i);
+    }
+
+    /** Evaluate opt.computed over the main file. Expressions use column names, Math functions and col("name"). */
+    function runComputed() {
+        computed = {};
+        let error = '';
+        const t = main();
+        for (const { name, expr } of opt.computed) {
+            if (!name || !expr || t.names.includes(name)) {
+                continue;
+            }
+            const C = {};
+            t.names.forEach((n, i) => (C[n] = t.cols[i]));
+            Object.assign(C, computed);
+            const ident = /^[A-Za-z_$][\w$]*$/;
+            const used = Object.keys(C).filter((n) => ident.test(n) && new RegExp('(^|[^\\w$.])' + n.replace(/\$/g, '\\$') + '($|[^\\w$])').test(expr));
+            const maths = Object.getOwnPropertyNames(Math).filter((m) => !used.includes(m));
+            const out = new Float64Array(t.rows);
+            try {
+                new Function(
+                    'C', 'n', 'out',
+                    'const {' + maths.join(',') + '} = Math; let i = 0;' +
+                        'const col = (k) => { if (!C[k]) throw new Error("no column " + k); return C[k][i]; };' +
+                        'for (i = 0; i < n; i++) {' + used.map((n) => 'const ' + n + ' = C.' + n + '[i];').join('') +
+                        'out[i] = (' + expr + '); }'
+                )(C, t.rows, out);
+                computed[name] = out;
+            } catch (err) {
+                error = name + ': ' + err.message;
+            }
+        }
+        $('dialog-error').textContent = error;
+    }
+
+    /** [x, y1, y2…] of one file for uPlot: x ascending, gaps as null. */
+    function tableFor(f, ys) {
+        const x = xOf(f);
+        const n = x.length;
+        let order = null;
+        for (let i = 0, prev = -Infinity; i < n; i++) {
+            const v = x[i];
+            if (v !== v || v < prev || (opt.xLog && v <= 0)) {
+                order = [];
+                break;
+            }
+            prev = v;
+        }
+        if (order) {
+            for (let i = 0; i < n; i++) {
+                if (x[i] === x[i] && !(opt.xLog && x[i] <= 0)) {
+                    order.push(i);
+                }
+            }
+            order.sort((a, b) => x[a] - x[b]);
+        }
+        const pick = (arr) => (order ? Float64Array.from(order, (i) => arr[i]) : arr);
+        const clean = (arr) => {
+            const bad = (v) => v !== v || (opt.yLog && v <= 0);
+            return arr.some(bad) ? Array.from(arr, (v) => (bad(v) ? null : v)) : arr;
+        };
+        return [pick(x), ...ys.map((y) => clean(pick(y)))];
+    }
+
+    // ---------------------------------------------------------------- options
+
+    function defaults() {
+        const names = main().names;
+        return {
+            x: names.length > 1 ? names[0] : ROW,
+            y: names.length > 1 ? names.slice(1) : names.slice(),
+            files: [], computed: [], style: {},
+            title: '', xLabel: '', yLabel: '', digits: null, axisColor: '', grid: true,
+            xMin: null, xMax: null, yMin: null, yMax: null, xLog: false, yLog: false,
+            layout: 'single', groups: [],
+            legend: true, liveLegend: true, cursor: true,
+            pngW: null, pngH: null
+        };
+    }
+    /** Drop choices that no longer exist in the data (renamed columns, removed files). */
+    function validate() {
+        const d = defaults();
+        opt = Object.assign(d, opt);
+        opt.files = files.slice(1).map((f) => f.path);
+        runComputed();
+        const keys = allKeys();
+        if (opt.x !== ROW && !mainNames().includes(opt.x)) {
+            opt.x = d.x;
+        }
+        opt.y = opt.y.filter((k) => keys.includes(k));
+        if (!opt.y.length) {
+            opt.y = d.y.filter((k) => k !== opt.x || d.y.length === 1);
+        }
+        opt.groups.forEach((g) => g.splice(0, g.length, ...g.filter((k) => opt.y.includes(k)))); // in place: the dialog holds these arrays
+    }
+    const styleOf = (key) => opt.style[key] || {};
+    const labelOf = (key) => styleOf(key).label || key.replace(SEP, ': ');
+    const colorOf = (key) => styleOf(key).color || PALETTE[opt.y.indexOf(key) % PALETTE.length];
+    const maxGroups = () => (opt.y.length < 2 ? 0 : Math.min(Math.pow(2, Math.min(opt.y.length, 10)) - 1, 64));
+    /** The subplots: one list of series keys per plot. */
+    function panels() {
+        if (opt.layout === 'single') {
+            return [opt.y];
+        }
+        const groups = opt.groups.filter((g) => g.length);
+        const grouped = new Set(groups.flat());
+        return [...groups, ...opt.y.filter((k) => !grouped.has(k)).map((k) => [k])];
+    }
+
+    // ---------------------------------------------------------------- drawing
+
+    const theme = () => {
+        if (themeSetting === 'auto') {
+            return /vscode-(light|high-contrast-light)/.test(document.body.className) ? 'light' : 'dark';
+        }
+        return themeSetting === 'dark' ? 'dark' : 'light';
+    };
+    /** Up to `digits` significant digits; exponent form for very small / large numbers (6.78e-10). */
+    function fmt(v, digits) {
+        if (v == null || v !== v) {
+            return '--';
+        }
+        if (v === 0) {
+            return '0';
+        }
+        const a = Math.abs(v);
+        if (a < 1e-3 || a >= 1e6) {
+            return v.toExponential(digits - 1).replace(/\.?0+e/, 'e').replace('e+', 'e');
+        }
+        return String(Number(v.toPrecision(digits)));
+    }
+    const digits = () => Math.min(Math.max(opt.digits || 6, 1), 12);
+    /** Axis ticks get extra digits when zoomed in far enough that neighbours would read the same. */
+    function tickValues(u, splits, axis, space, incr) {
+        const top = Math.max(...splits.map(Math.abs));
+        const need = incr > 0 && top > 0 ? Math.ceil(Math.log10(top / incr)) + 1 : 0;
+        const d = Math.min(Math.max(digits(), need), 15);
+        return splits.map((v) => fmt(v, d));
+    }
+    function homeX(u) {
+        const d = u.data[0];
+        let lo = opt.xMin ?? d[0];
+        let hi = opt.xMax ?? d[d.length - 1];
+        if (!(hi > lo)) {
+            lo = (lo ?? 0) - 1;
+            hi = lo + 2;
+        }
+        return [lo, hi];
+    }
+    /** Put every chart at the zoomed range, or at the home range. */
+    function applyView(list) {
+        busy = true;
+        list.forEach((u) => {
+            const [lo, hi] = view ? [view.min, view.max] : homeX(u);
+            u.setScale('x', { min: lo, max: hi });
+        });
+        busy = false;
+    }
+
+    function makeChart(host, keys, width, height, still) {
+        const t = THEMES[theme()];
+        const byFile = new Map();
+        keys.forEach((k) => {
+            const c = columnOf(k);
+            if (c) {
+                byFile.set(c.file, [...(byFile.get(c.file) || []), { key: k, y: c.y }]);
+            }
+        });
+        const ordered = [...byFile.values()].flat();
+        const tables = [...byFile.entries()].map(([f, list]) => tableFor(f, list.map((s) => s.y)));
+        const data = tables.length === 1 ? tables[0] : uPlot.join(tables); // different files: merged on X, gaps where a file has no sample
+        const axisColor = opt.axisColor || t.axis;
+        const d = digits();
+        const value = (u, v) => fmt(v, d);
+        const axis = (label) => ({
+            label, stroke: axisColor, values: tickValues, font: '12px system-ui, sans-serif', labelFont: '600 12px system-ui, sans-serif',
+            grid: { show: opt.grid, stroke: t.grid, width: 1 }, ticks: { stroke: axisColor, width: 1 }
+        });
+        const yRange = (u, min, max) => {
+            const auto = min == null ? [0, 1] : opt.yLog ? uPlot.rangeLog(min, max, 10, true) : uPlot.rangeNum(min, max, 0.1, true);
+            return [opt.yMin ?? auto[0], opt.yMax ?? auto[1]];
+        };
+        const xName = opt.x === ROW ? 'index' : opt.x;
+        const yName = opt.yLabel || (ordered.length <= 3 ? ordered.map((s) => labelOf(s.key)).join(', ') : '');
+        const labelChars = Math.max(xName.length, ...ordered.map((s) => labelOf(s.key).length));
+        const valChars = opt.liveLegend && !still ? Math.max(d + 7, 12) + 1 : 0;
+        host.style.setProperty('--val', valChars + 'ch');
+        host.style.setProperty('--cell', Math.min(labelChars, 40) + valChars + 7 + 'ch');
+
+        const u = new uPlot(
+            {
+                width, height,
+                series: [
+                    { label: xName, value },
+                    ...ordered.map((s) => {
+                        const st = styleOf(s.key);
+                        const stroke = colorOf(s.key);
+                        return {
+                            label: labelOf(s.key), stroke, width: st.width || 1.5, show: !st.hide, value,
+                            spanGaps: tables.length > 1, points: { show: st.points ? true : false, size: 5, fill: stroke }
+                        };
+                    })
+                ],
+                axes: [axis(opt.xLabel || xName), { ...axis(yName), size: (self, vals) => (vals ? Math.max(...vals.map((v) => v.length), 3) * 7.5 + 30 : 50) }],
+                scales: { x: { time: false, distr: opt.xLog ? 3 : 1 }, y: { distr: opt.yLog ? 3 : 1, range: yRange } },
+                legend: { show: opt.legend, live: opt.liveLegend && !still },
+                cursor: {
+                    show: opt.cursor && !still,
+                    sync: still ? undefined : { key: 'data-plotter' },
+                    drag: { x: true, y: false },
+                    bind: {
+                        dblclick: () => () => {
+                            view = null;
+                            applyView(charts);
+                            return null;
+                        }
+                    }
+                },
+                hooks: {
+                    setScale: [
+                        (self, key) => {
+                            if (key !== 'x' || busy || still) {
+                                return;
+                            }
+                            const { min, max } = self.scales.x;
+                            view = { min, max }; // a drag zoom on one subplot applies to all of them
+                            applyView(charts.filter((c) => c !== self));
+                        }
+                    ]
+                }
+            },
+            data,
+            host
+        );
+        return u;
+    }
+
+    /** Build every subplot into `host` and size them so plots and legends fit it exactly. */
+    async function draw(host, still) {
+        host.textContent = '';
+        const list = panels();
+        const cols = opt.layout === 'horizontal' ? list.length : opt.layout === 'grid' ? Math.ceil(Math.sqrt(list.length)) : 1;
+        const rows = Math.ceil(list.length / cols);
+        const w = Math.max(Math.floor(host.clientWidth / cols), 160);
+        busy = true;
+        const made = list.map((keys) => {
+            const cell = document.createElement('div');
+            cell.className = 'cell';
+            host.appendChild(cell);
+            return makeChart(cell, keys, w, Math.max(Math.floor(host.clientHeight / rows) - 40, 110), still);
+        });
+        made.cols = cols;
+        applyView(made);
+        await fit(host, made);
+        return made;
+    }
+    /** Resize existing charts to their container. Legends keep a fixed height for a given width, so this settles in one pass. */
+    async function fit(host, list) {
+        if (!list.length || host.clientWidth < 16) {
+            return;
+        }
+        const cols = list.cols;
+        const rows = Math.ceil(list.length / cols);
+        const w = Math.max(Math.floor(host.clientWidth / cols), 160);
+        list.forEach((u) => u.width !== w && u.setSize({ width: w, height: u.height }));
+        await new Promise((r) => requestAnimationFrame(r)); // legends re-wrap to the new width first
+        let chrome = 0;
+        for (let r = 0; r < rows; r++) {
+            const row = list.slice(r * cols, (r + 1) * cols);
+            chrome += Math.max(...row.map((u) => (u.root.querySelector('.u-legend')?.offsetHeight || 0) + 6));
+        }
+        const h = Math.max(Math.floor((host.clientHeight - chrome) / rows), 110);
+        list.forEach((u) => u.height !== h && u.setSize({ width: u.width, height: h }));
+        host.classList.toggle('scroll', rows * h + chrome > host.clientHeight + 1);
+    }
+
+    let pending = false;
+    /** Redraw from scratch on the next frame (cheap: uPlot builds a chart in a few milliseconds). */
+    function render() {
+        if (pending || !opt) {
+            return;
+        }
+        pending = true;
+        requestAnimationFrame(async () => {
+            pending = false;
+            document.body.className = theme();
+            $('title').textContent = opt.title;
+            charts.forEach((u) => u.destroy());
+            charts = [];
+            if (!opt.y.length) {
+                $('plots').textContent = files[0].error || 'No numeric columns to plot in this file.';
+                return;
+            }
+            charts = await draw($('plots'), false);
+        });
+    }
+    new ResizeObserver(() => requestAnimationFrame(() => fit($('plots'), charts))).observe($('plots'));
+
+    // ---------------------------------------------------------------- PNG
+
+    /** The plot as a canvas, at the PNG size from Options (or as on screen), with title and legend. */
+    async function exportCanvas() {
+        const t = THEMES[theme()];
+        const W = opt.pngW || $('plots').clientWidth;
+        const H = opt.pngH || $('plots').clientHeight + $('title').offsetHeight;
+        const stage = document.createElement('div');
+        stage.style.cssText = `position:fixed;left:-100000px;top:0;width:${W}px;height:${H}px;display:flex;flex-direction:column;background:${t.bg}`;
+        stage.innerHTML = '<div style="text-align:center;font-weight:600;font-size:15px"></div><div style="flex:1 1 auto;min-height:0"></div>';
+        stage.firstChild.textContent = opt.title;
+        document.body.appendChild(stage);
+        const made = await draw(stage.lastChild, true);
+        await new Promise((r) => setTimeout(r, 80)); // let uPlot paint
+        const s = window.devicePixelRatio || 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = W * s;
+        canvas.height = H * s;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = t.bg;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        const origin = stage.getBoundingClientRect();
+        const at = (el) => {
+            const r = el.getBoundingClientRect();
+            return { x: (r.left - origin.left) * s, y: (r.top - origin.top) * s, w: r.width * s, h: r.height * s };
+        };
+        ctx.fillStyle = t.fg;
+        ctx.textBaseline = 'middle';
+        if (opt.title) {
+            const r = at(stage.firstChild);
+            ctx.font = `600 ${15 * s}px system-ui, sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.fillText(opt.title, r.x + r.w / 2, r.y + r.h / 2);
+        }
+        ctx.textAlign = 'left';
+        ctx.font = `600 ${12 * s}px system-ui, sans-serif`;
+        made.forEach((u) => {
+            const r = at(u.ctx.canvas);
+            ctx.drawImage(u.ctx.canvas, r.x, r.y, r.w, r.h);
+            // Without live values uPlot lists only the Y series, so match rows to series from the end.
+            const legendRows = [...u.root.querySelectorAll('.u-legend .u-series')];
+            legendRows.forEach((row, r) => {
+                const i = u.series.length - legendRows.length + r;
+                if (i === 0 || row.classList.contains('u-off')) {
+                    return; // the X entry carries no line
+                }
+                const m = at(row.querySelector('.u-marker'));
+                const l = at(row.querySelector('.u-label'));
+                ctx.strokeStyle = u.series[i].stroke(u, i);
+                ctx.lineWidth = 2 * s;
+                ctx.strokeRect(m.x + s, m.y + s, m.w - 2 * s, m.h - 2 * s);
+                ctx.fillStyle = t.fg;
+                ctx.fillText(u.series[i].label, l.x, l.y + l.h / 2);
+            });
+            u.destroy();
+        });
+        stage.remove();
+        return canvas;
+    }
+
+    // ---------------------------------------------------------------- Options dialog
+
+    /** Tiny DOM builder: el('label', {}, 'text', child…); `on*` props become listeners. */
+    function el(tag, props, ...kids) {
+        const node = document.createElement(tag);
+        for (const [k, v] of Object.entries(props || {})) {
+            k.startsWith('on') ? node.addEventListener(k.slice(2), v) : k in node ? (node[k] = v) : node.setAttribute(k, v);
+        }
+        node.append(...kids.flat().filter((k) => k != null));
+        return node;
+    }
+    /** After an option changed: recompute, redraw, and optionally rebuild the dialog (when lists depend on it). */
+    function changed(rebuild) {
+        validate();
+        render();
+        if (rebuild) {
+            showTab();
+        }
+    }
+    const numOrNull = (s) => (s.trim() === '' || isNaN(Number(s)) ? null : Number(s));
+    const check = (label, value, set, rebuild) =>
+        el('label', {}, el('input', { type: 'checkbox', checked: !!value, onchange: (e) => (set(e.target.checked), changed(rebuild)) }), label);
+    const text = (value, set, placeholder) =>
+        el('input', { type: 'text', value: value || '', placeholder: placeholder || '', onchange: (e) => (set(e.target.value.trim()), changed()) });
+    const number = (value, set, placeholder) =>
+        el('input', { type: 'number', step: 'any', value: value ?? '', placeholder: placeholder || 'auto', onchange: (e) => (set(numOrNull(e.target.value)), changed()) });
+    const field = (label, input) => el('label', {}, label, input);
+    const toggleIn = (list, key, on) => (on ? list.includes(key) || list.push(key) : list.splice(0, list.length, ...list.filter((k) => k !== key)));
+    const setStyle = (key, name, value) => {
+        opt.style[key] = { ...styleOf(key), [name]: value };
+        if (value === '' || value == null || value === false) {
+            delete opt.style[key][name];
+        }
+    };
+
+    const TABS = {
+        Data() {
+            const yBox = (keys, show) =>
+                el('div', { className: 'box' }, keys.map((k) => check(show(k), opt.y.includes(k), (on) => toggleIn(opt.y, k, on))));
+            const xChoices = [[ROW, 'Row index'], ...mainNames().map((n) => [n, n])];
+            return [
+                el('h4', {}, 'X axis'),
+                el('select', { onchange: (e) => ((opt.x = e.target.value), (view = null), changed()) },
+                    xChoices.map(([v, label]) => el('option', { value: v, selected: v === opt.x }, label))),
+                el('h4', {}, 'Y columns'),
+                el('div', { className: 'row' },
+                    el('button', { onclick: () => ((opt.y = allKeys().filter((k) => k !== opt.x)), changed(true)) }, 'Select all'),
+                    el('button', { onclick: () => ((opt.y = []), changed(true)) }, 'Select none')),
+                yBox(mainNames(), (k) => k),
+                files.slice(1).map((f) => [
+                    el('div', { className: 'row' }, el('b', {}, f.name),
+                        el('button', { title: 'Remove this file', onclick: () => sendFiles(opt.files.filter((p) => p !== f.path)) }, '✕')),
+                    f.error ? el('div', { className: 'hint' }, f.error) : yBox(f.table.names.map((n) => f.name + SEP + n), (k) => k.split(SEP)[1])
+                ]),
+                el('div', { className: 'row' }, el('button', { onclick: () => vscode.postMessage({ type: 'pickFile' }) }, 'Add columns from another file…')),
+                el('div', { className: 'hint' }, 'Columns from another file are drawn against that file\'s own X values (its column with the same name as X, otherwise its first column).'),
+                el('h4', {}, 'Computed columns'),
+                opt.computed.map((c, i) =>
+                    el('div', { className: 'row' },
+                        el('input', { type: 'text', value: c.name, placeholder: 'name', style: 'flex:0 0 14ch', onchange: (e) => ((c.name = e.target.value.trim()), changed(true)) }),
+                        '=',
+                        el('input', { type: 'text', value: c.expr, placeholder: 'position * 2', onchange: (e) => ((c.expr = e.target.value), changed(true)) }),
+                        el('button', { onclick: () => (opt.computed.splice(i, 1), changed(true)) }, '✕'))),
+                el('div', { className: 'row' }, el('button', { onclick: () => (opt.computed.push({ name: '', expr: '' }), showTab()) }, 'Add computed column')),
+                el('div', { className: 'hint' }, 'Use column names and maths, e.g.  position * 2,  sqrt(a*a + b*b),  col("my column") - 1.  Then tick the new column under Y.')
+            ];
+        },
+        Series() {
+            return opt.y.map((k) =>
+                el('div', { className: 'row' },
+                    el('input', { type: 'color', value: colorOf(k), title: 'Line colour', oninput: (e) => (setStyle(k, 'color', e.target.value), changed()) }),
+                    el('input', { type: 'text', value: styleOf(k).label || '', placeholder: labelOf(k), title: 'Label', onchange: (e) => (setStyle(k, 'label', e.target.value.trim()), changed()) }),
+                    field('width', number(styleOf(k).width, (v) => setStyle(k, 'width', v), '1.5')),
+                    check('show', !styleOf(k).hide, (on) => setStyle(k, 'hide', !on)),
+                    check('points', styleOf(k).points, (on) => setStyle(k, 'points', on))));
+        },
+        Axes() {
+            return [
+                el('h4', {}, 'Labels'),
+                el('div', { className: 'row' }, 'X', text(opt.xLabel, (v) => (opt.xLabel = v), opt.x === ROW ? 'index' : opt.x)),
+                el('div', { className: 'row' }, 'Y', text(opt.yLabel, (v) => (opt.yLabel = v), 'series names')),
+                el('h4', {}, 'Range'),
+                el('div', { className: 'row' }, field('X from', number(opt.xMin, (v) => ((opt.xMin = v), (view = null)))), field('to', number(opt.xMax, (v) => ((opt.xMax = v), (view = null)))),
+                    check('log scale', opt.xLog, (on) => (opt.xLog = on))),
+                el('div', { className: 'row' }, field('Y from', number(opt.yMin, (v) => (opt.yMin = v))), field('to', number(opt.yMax, (v) => (opt.yMax = v))),
+                    check('log scale', opt.yLog, (on) => (opt.yLog = on))),
+                el('div', { className: 'hint' }, 'Leave a box empty for automatic. On a log scale, values of zero or below are not drawn.'),
+                el('h4', {}, 'Look'),
+                el('div', { className: 'row' },
+                    field('Digits', number(opt.digits, (v) => (opt.digits = v), '6')),
+                    field('Axis colour', el('input', { type: 'color', value: opt.axisColor || THEMES[theme()].axis, oninput: (e) => ((opt.axisColor = e.target.value), changed()) })),
+                    el('button', { onclick: () => ((opt.axisColor = ''), changed(true)) }, 'Default colour'),
+                    check('Grid', opt.grid, (on) => (opt.grid = on)))
+            ];
+        },
+        Layout() {
+            const layouts = [['single', 'One plot'], ['vertical', 'Subplots, stacked'], ['horizontal', 'Subplots, side by side'], ['grid', 'Subplots, grid']];
+            return [
+                el('h4', {}, 'Title'),
+                el('div', { className: 'row' }, text(opt.title, (v) => (opt.title = v), 'none')),
+                el('h4', {}, 'Subplots'),
+                el('select', { onchange: (e) => ((opt.layout = e.target.value), changed(true)) },
+                    layouts.map(([v, label]) => el('option', { value: v, selected: v === opt.layout }, label))),
+                opt.layout === 'single' ? null : [
+                    opt.groups.map((g, i) =>
+                        el('div', { className: 'box' }, el('b', {}, 'Group ' + (i + 1) + ' '),
+                            opt.y.map((k) => check(labelOf(k), g.includes(k), (on) => toggleIn(g, k, on))),
+                            el('button', { onclick: () => (opt.groups.splice(i, 1), changed(true)) }, '✕'))),
+                    el('div', { className: 'row' },
+                        el('button', { disabled: opt.groups.length >= maxGroups(), onclick: () => (opt.groups.push([]), showTab()) }, 'Add group')),
+                    el('div', { className: 'hint' }, 'Each group is one subplot; a series can be in several groups. Series in no group get a subplot of their own.')
+                ],
+                el('h4', {}, 'Legend and cursor'),
+                el('div', { className: 'row' },
+                    check('Show legend', opt.legend, (on) => (opt.legend = on)),
+                    check('Values under the cursor in the legend', opt.liveLegend, (on) => (opt.liveLegend = on)),
+                    check('Show cursor', opt.cursor, (on) => (opt.cursor = on))),
+                el('h4', {}, 'PNG size'),
+                el('div', { className: 'row' }, field('Width', number(opt.pngW, (v) => (opt.pngW = v), 'screen')), field('Height', number(opt.pngH, (v) => (opt.pngH = v), 'screen')), 'pixels'),
+                el('div', { className: 'hint' }, 'Used by Save as PNG and Copy to clipboard. Empty = the size on screen.')
+            ];
+        }
+    };
+    function showTab() {
+        $('tabs').replaceChildren(...Object.keys(TABS).map((name) =>
+            el('button', { className: name === tab ? 'on' : '', onclick: () => ((tab = name), showTab()) }, name)));
+        $('dialog-body').replaceChildren(...TABS[tab]().flat(3).filter(Boolean));
+    }
+    const sendFiles = (paths) => vscode.postMessage({ type: 'files', paths });
+
+    // ---------------------------------------------------------------- toolbar and messages
+
+    let statusTimer;
+    function status(msg) {
+        $('status').textContent = msg;
+        clearTimeout(statusTimer);
+        statusTimer = setTimeout(() => ($('status').textContent = ''), 4000);
+    }
+    $('b-options').onclick = () => (($('dialog').hidden = false), showTab());
+    $('b-close').onclick = $('b-done').onclick = () => ($('dialog').hidden = true);
+    $('dialog').addEventListener('click', (e) => {
+        if (e.target === $('dialog')) {
+            $('dialog').hidden = true; // click outside the box closes it
+        }
+    });
+    $('b-reset').onclick = () => {
+        opt = defaults();
+        view = null;
+        sendFiles([]);
+    };
+    $('b-theme').onclick = () => {
+        themeSetting = theme() === 'light' ? 'dark' : 'light';
+        render();
+        vscode.postMessage({ type: 'theme', theme: themeSetting }); // stored for all plots
+    };
+    $('b-save').onclick = () => vscode.postMessage({ type: 'save', options: opt });
+    $('b-png').onclick = async () => vscode.postMessage({ type: 'png', data: (await exportCanvas()).toDataURL('image/png') });
+    $('b-copy').onclick = async () => {
+        try {
+            const blob = await new Promise(async (r) => (await exportCanvas()).toBlob(r, 'image/png'));
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+            status('Copied');
+        } catch (err) {
+            vscode.postMessage({ type: 'error', text: 'Could not copy the image: ' + err.message });
+        }
+    };
+    $('b-refresh').onclick = () => sendFiles(opt ? opt.files : []);
+    $('b-live').onclick = () => {
+        live = !live;
+        $('b-live').classList.toggle('on', live);
+        $('live-label').textContent = live ? 'Live on' : 'Live off';
+        vscode.postMessage({ type: 'live', on: live });
+    };
+
+    window.addEventListener('message', ({ data: m }) => {
+        if (m.type === 'init') {
+            themeSetting = m.theme;
+            saved = m.saved;
+            sendFiles((saved && saved.files) || []);
+        } else if (m.type === 'data') {
+            files = m.files.map((f) => ({ ...f, table: parseTable(f.text) }));
+            opt = opt || (saved ? JSON.parse(JSON.stringify(saved)) : null) || defaults();
+            validate();
+            $('rows').textContent = main().rows + ' rows';
+            render();
+            if (!$('dialog').hidden) {
+                showTab();
+            }
+        } else if (m.type === 'picked') {
+            sendFiles([...opt.files, m.path]);
+        } else if (m.type === 'theme') {
+            themeSetting = m.theme;
+            render();
+        } else if (m.type === 'status') {
+            status(m.text);
+        }
+    });
+    window.dataPlotter = { get opt() { return opt; }, get charts() { return charts; }, exportCanvas, parseTable, fmt }; // for tests
+    vscode.postMessage({ type: 'ready' });
+})();

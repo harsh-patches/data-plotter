@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src {{CSP}} data: blob:; style-src {{CSP}} 'unsafe-inline'; font-src {{CSP}}; script-src {{CSP}} 'unsafe-eval';">
+<link rel="stylesheet" href="{{BASE}}/uPlot.min.css">
+<link rel="stylesheet" href="{{BASE}}/codicon.css">
+<link rel="stylesheet" href="{{BASE}}/plot.css">
+</head>
+<body class="{{THEME}}">
+<div id="bar">
+  <button id="b-options" title="Plot options"><i class="codicon codicon-gear"></i> Options</button>
+  <button id="b-theme" title="Switch all plots between light and dark"><i class="codicon codicon-color-mode"></i> Theme</button>
+  <button id="b-save" title="Remember these options for files with this name"><i class="codicon codicon-save-all"></i> Save to workspace</button>
+  <button id="b-png" title="Save the plot as a PNG image"><i class="codicon codicon-device-camera"></i> Save as PNG</button>
+  <button id="b-copy" title="Copy the plot as an image"><i class="codicon codicon-clippy"></i> Copy to clipboard</button>
+  <button id="b-refresh" title="Read the file again"><i class="codicon codicon-refresh"></i> Refresh</button>
+  <button id="b-live" title="Redraw automatically when the file changes"><i class="codicon codicon-pulse"></i> <span id="live-label">Live off</span></button>
+  <span id="status"></span>
+  <span id="rows"></span>
+</div>
+<div id="title"></div>
+<div id="plots"></div>
+<div id="dialog" hidden>
+  <div id="dialog-box">
+    <div id="dialog-head"><b>Options</b><span id="tabs"></span><button id="b-close" title="Close"><i class="codicon codicon-close"></i></button></div>
+    <div id="dialog-body"></div>
+    <div id="dialog-foot"><span id="dialog-error"></span><button id="b-reset">Reset to defaults</button><button id="b-done">Close</button></div>
+  </div>
+</div>
+<script src="{{BASE}}/uPlot.iife.min.js"></script>
+<script src="{{BASE}}/plot.js"></script>
+</body>
+</html>

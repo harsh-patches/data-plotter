@@ -17,6 +17,7 @@
       <button id="b-mark" title="While on, a click on the plot pins a line at that X and shows the values there"><i class="codicon codicon-pinned"></i> <span id="mark-label">Mark off</span></button>
       <button id="b-clear" title="Remove every line added with Mark or in the Lines tab"><i class="codicon codicon-clear-all"></i> Remove all marks and lines</button>
       <button id="b-theme" title="Switch all plots between light and dark"><i class="codicon codicon-color-mode"></i> Theme</button>
+      <button id="b-undo2" title="Take back the last change, e.g. a mark (Ctrl+Z; Ctrl+Y to redo)"><i class="codicon codicon-discard"></i> Undo</button>
     </div>
   </span>
   <button id="b-refresh" title="Read the file again and return to the full range"><i class="codicon codicon-refresh"></i> Refresh</button>
@@ -37,7 +38,7 @@
   <div id="dialog-box">
     <div id="dialog-head"><b>Options</b><span id="tabs"></span><button id="b-close" title="Close"><i class="codicon codicon-close"></i></button></div>
     <div id="dialog-body"></div>
-    <div id="dialog-foot"><button id="b-reset" title="Back to the automatic plot of this file">Reset to defaults</button><span id="dialog-error"></span><button id="b-undo" title="Take back the last change">Undo</button><button id="b-done" title="Keep these changes and close">Save</button></div>
+    <div id="dialog-foot"><button id="b-reset" title="Back to the automatic plot of this file">Reset to defaults</button><span id="dialog-error"></span><button id="b-undo" title="Take back the last change (Ctrl+Z; Ctrl+Y to redo)">Undo</button><button id="b-done" title="Keep these changes and close">Save</button></div>
   </div>
 </div>
 <script src="{{BASE}}/uPlot.iife.min.js"></script>

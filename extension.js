@@ -55,6 +55,11 @@ function saveFileFor(file) {
     const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file)) || (vscode.workspace.workspaceFolders || [])[0];
     return folder ? path.join(folder.uri.fsPath, SAVE_FILE) : undefined;
 }
+/** Key of a file inside that JSON: its path relative to the workspace folder, so two files with the same name in different folders stay apart. */
+function saveKeyFor(file) {
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file));
+    return (folder ? path.relative(folder.uri.fsPath, file) : file).split(path.sep).join('/');
+}
 function readSaved(file) {
     try {
         return JSON.parse(fs.readFileSync(saveFileFor(file), 'utf8'));
@@ -110,7 +115,7 @@ function openPlot(uri, media, existingPanel) {
     view.onDidReceiveMessage(async (m) => {
         switch (m.type) {
             case 'ready':
-                view.postMessage({ type: 'init', theme: theme(), saved: readSaved(main)[path.basename(main)] });
+                view.postMessage({ type: 'init', theme: theme(), saved: readSaved(main)[saveKeyFor(main)] });
                 break;
             case 'files': // the webview says which extra files its options use
                 extra = (m.paths || []).filter((p) => p !== main);
@@ -140,10 +145,10 @@ function openPlot(uri, media, existingPanel) {
                     break;
                 }
                 const all = readSaved(main);
-                all[path.basename(main)] = m.options;
+                all[saveKeyFor(main)] = m.options;
                 await fs.promises.mkdir(path.dirname(target), { recursive: true });
                 await fs.promises.writeFile(target, JSON.stringify(all, null, 2));
-                view.postMessage({ type: 'status', text: 'Saved for ' + path.basename(main) });
+                view.postMessage({ type: 'status', text: 'Saved for ' + saveKeyFor(main) });
                 break;
             }
             case 'png': {

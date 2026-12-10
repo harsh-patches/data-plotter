@@ -1,40 +1,87 @@
 # Data Plotter
 
-Open a CSV file as a plot in VS Code. Small on purpose: about 1,000 lines, no build step, no dependencies to install.
+Open a CSV file as a plot in VS Code. Small on purpose: plain JavaScript, no build step, no dependencies to install.
 
-## Use
+## Open a plot
 
 - Right-click a `.csv` / `.tsv` / `.dat` / `.txt` file → **Data Plotter: Plot File**, or press `Ctrl+Alt+P` with the file open.
-- Or **Open With… → Data Plotter Plot**. To make a normal click open the plot, run **Data Plotter: Open CSV Files as Plots by Default (toggle)**.
+- Or **Open With… → Data Plotter Plot**.
+- To make a normal click on a CSV open the plot, run **Data Plotter: Open CSV Files as Plots by Default (toggle)** from the Command Palette. Run it again to go back.
 
-The first column is X and every other column is Y. A file with one column is plotted against its row index (from 0). Columns without numbers are ignored. Comma, tab, semicolon and space separated files work, with or without a header line (including the `# a,b,c` header `numpy.savetxt` writes).
+## What gets plotted
 
-Drag across the plot to zoom, double-click to go back.
+- The first column is X, every other column is Y. A file with one column is plotted against its row index (from 0).
+- Columns without numbers are ignored.
+- Comma, tab, semicolon and space separated files work, with or without a header line (including the `# a,b,c` header `numpy.savetxt` writes). Columns without a header are named `col1`, `col2`, …
+
+## On the plot
+
+| Action | Result |
+|---|---|
+| Move the mouse | Cursor line, a ring on each series, values in the legend |
+| Drag sideways | Zoom into that X range (all subplots together) |
+| Double-click | Back to the full range |
+| Click a legend entry | Hide / show that series |
+| `Ctrl+Z` / `Ctrl+Y` (`Cmd` on a Mac) | Undo / redo the last change to the options, marks included |
 
 ## Toolbar
 
 | Button | What it does |
 |---|---|
-| Options | Everything below |
-| View ▸ Live off / on | Redraw automatically when the file changes (off by default) |
-| View ▸ Mark off / on | While on, a click on the plot pins a vertical line at that sample and shows the values there |
-| View ▸ Remove all marks and lines | Clears every line. A single line is removed with the small ✕ at its foot (shown while the mouse is over the plot) |
-| View ▸ Theme | Light / dark for every plot; remembered (`dataPlotter.theme`: `light`, `dark`, `auto`) |
-| Refresh | Reads the file again and returns to the full range |
-| Save ▸ Copy to clipboard / Save as PNG | The plot as an image, at the PNG size from Options or as on screen |
-| Save ▸ Save to workspace | Remembers the options for files with this name in `.vscode/data-plotter.json` |
+| **Options** | The dialog described below |
+| **View ▸ Live off / on** | Redraw automatically when the file changes (off by default) |
+| **View ▸ Mark off / on** | While on, a click on the plot pins a vertical line at that sample and writes the values there. A second click on it removes it |
+| **View ▸ Remove all marks and lines** | Clears every line. A single line is removed with the small ✕ at its foot, shown while the mouse is over the plot |
+| **View ▸ Theme** | Light / dark for every plot; remembered in the setting `dataPlotter.theme` (`light`, `dark`, or `auto` to follow VS Code) |
+| **View ▸ Undo** | Takes back the last change |
+| **Refresh** | Reads the file again and returns to the full range |
+| **Save ▸ Copy to clipboard** | The plot as an image on the clipboard |
+| **Save ▸ Save as PNG** | The plot as a PNG file, with title and legend |
+| **Save ▸ Save to workspace** | Remembers the options for this file in `.vscode/data-plotter.json` |
+
+The View button is highlighted while Live or Mark is on. The number of rows is shown on the right.
 
 ## Options
 
-- **Data**: X column or Row index; Y columns; columns from another file; computed columns (`position * 2`, `sqrt(a*a + b*b)`, `col("my column") - 1`).
-- **Series**: label, colour, width, opacity, marker shape.
-- **Axes**: X and Y labels, fixed range, log scale, number of digits, axis colour, grid.
-- **Layout**: title, subplots (stacked, side by side, grid), subplot groups each with their own title, axis labels and X / Y range, legend, values under the cursor, cursor, PNG size.
-- **Lines**: vertical (`X =`) and horizontal (`Y =`) lines, optionally with the values where they meet each series, and one vertical line whose values the legend shows (also in saved images).
+Changes apply at once. **Undo** takes back the last change, **Save** keeps the changes and closes, **Reset to defaults** returns to the automatic plot.
 
-In the dialog, **Undo** takes back the last change, **Save** keeps the changes and closes, **Reset to defaults** goes back to the automatic plot. Use **Save to workspace** in the toolbar to remember the options for next time.
+### Axes
 
-Columns from another file are drawn against that file's own X values: its column with the same name as X, otherwise its first column.
+- X and Y labels.
+- Fixed X and Y range (empty = automatic).
+- Log scale for X and for Y. Values of zero or below are not drawn.
+- Number of digits shown on axes and in the legend. Very small or large numbers are written like `6.78e-10`.
+- Axis colour, grid on / off.
+
+### Data
+
+- **X axis**: any column, or Row index.
+- **Y columns**: tick the ones to draw; Select all / Select none.
+- **Add columns from another file**: its columns appear as extra Y choices. They are drawn against that file's own X values (its column with the same name as X, otherwise its first column), so the two files need not have the same samples.
+- **Computed columns**: a name and a formula using column names and maths, e.g. `position * 2`, `sqrt(a*a + b*b)`, `col("my column") - 1`. Tick the new column under Y.
+
+### Layout
+
+- Title.
+- **Subplots**: one plot, stacked, side by side, or grid. Subplots that do not fit side by side continue on the next row.
+- **Groups**: each group is one subplot with its own series, title, X / Y labels and X / Y range. A series can be in several groups; series in no group get a subplot of their own.
+- Legend on / off, values under the cursor in the legend, cursor on / off.
+- **PNG size** in pixels for Save as PNG and Copy to clipboard (empty = the size on screen).
+
+### Lines
+
+- Vertical (`X =`) and horizontal (`Y =`) lines at any value, with an optional label and colour.
+- **values**: writes the number where the line meets each series: the Y value beside a vertical line, the X value above a horizontal one. Between two samples the value is interpolated linearly.
+- **in legend** (one vertical line): the legend shows the values at that X whenever the cursor is off the plot, and in saved images.
+- Lines appear on every subplot.
+
+### Series
+
+For each Y column: colour, label, line width (default 2), opacity, and a marker at every sample (circle, square, triangle, diamond, cross, plus).
+
+## Saved options
+
+**Save to workspace** writes `.vscode/data-plotter.json` in the workspace folder, keyed by the file's path inside that folder, so `run.csv` and `sub/run.csv` keep separate options. They are applied the next time that file is plotted. A folder must be open in VS Code.
 
 ## Develop
 

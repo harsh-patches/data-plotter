@@ -19,9 +19,11 @@
     let charts = [];
     let view = null; // {min, max} while zoomed in, null at the home range
     let live = false;
+    let markDown = null; // where the mouse went down, to tell a click from a zoom drag
     let marking = false; // "Mark" in the toolbar: a click on the plot pins a vertical line there
     let tab = 'Data';
     let undo = []; // earlier states of opt, as JSON
+    let redo = []; // states taken back with Undo
     let snap = ''; // opt as it was after the last change
 
     // ---------------------------------------------------------------- data
@@ -571,26 +573,21 @@
         u.still = still;
         if (!still) {
             // "Mark" in the toolbar: a click (not a drag) pins a vertical line at the sample under the cursor; a click on a line removes it
-            let down = null;
-            u.over.addEventListener('mousedown', (e) => (down = [e.clientX, e.clientY]));
-            let wait;
-            u.over.addEventListener('dblclick', () => clearTimeout(wait)); // a double-click resets the zoom, it is not a mark
+            u.over.addEventListener('mousedown', (e) => (markDown = [e.clientX, e.clientY]));
             u.over.addEventListener('click', (e) => {
                 const i = u.cursor.idx;
-                const left = u.cursor.left;
-                clearTimeout(wait);
-                if (!marking || i == null || !down || Math.abs(e.clientX - down[0]) + Math.abs(e.clientY - down[1]) > 4) {
+                if (!marking || i == null || !markDown || Math.abs(e.clientX - markDown[0]) + Math.abs(e.clientY - markDown[1]) > 4) {
                     return;
                 }
-                wait = setTimeout(() => {
-                    const near = opt.lines.findIndex((l) => l.axis === 'x' && l.value != null && Math.abs(u.valToPos(l.value, 'x') - left) < 6);
-                    if (near >= 0) {
-                        opt.lines.splice(near, 1);
-                    } else {
-                        opt.lines.push({ axis: 'x', value: u.data[0][i], values: true, legend: !opt.lines.some((l) => l.legend) });
-                    }
-                    changed(!$('dialog').hidden);
-                }, 250);
+                // A second click on the same sample (or on the line) takes the mark away again, so a double-click leaves none.
+                const x = u.data[0][i];
+                const near = opt.lines.findIndex((l) => l.axis === 'x' && l.value != null && (l.value === x || Math.abs(u.valToPos(l.value, 'x') - u.cursor.left) < 6));
+                if (near >= 0) {
+                    opt.lines.splice(near, 1);
+                } else {
+                    opt.lines.push({ axis: 'x', value: x, values: true, legend: !opt.lines.some((l) => l.legend) });
+                }
+                changed(!$('dialog').hidden);
             });
         }
         return u;
@@ -793,17 +790,20 @@
         if (!fresh && snap && now !== snap) {
             undo.push(snap);
             undo.length > 100 && undo.shift();
+            redo = [];
         }
         snap = now;
         $('b-undo').disabled = !undo.length;
     }
     let undoing = false;
-    function undoLast() {
-        if (!undo.length) {
+    function undoLast(again) {
+        const [from, to] = again === true ? [redo, undo] : [undo, redo];
+        if (!from.length) {
             return;
         }
         const before = opt.files.join('\n');
-        opt = JSON.parse(undo.pop());
+        to.push(snap);
+        opt = JSON.parse(from.pop());
         if (opt.files.join('\n') !== before) {
             undoing = true;
             sendFiles(opt.files); // the step added or removed a file: read them again
@@ -812,8 +812,17 @@
         validate();
         track(true);
         render();
-        showTab();
+        $('dialog').hidden || showTab();
     }
+    // Ctrl+Z / Ctrl+Y (Cmd on a Mac) anywhere on the plot; inside a text box they keep their usual meaning.
+    window.addEventListener('keydown', (e) => {
+        const key = e.key.toLowerCase();
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || !opt || /^(text|number)$/.test(e.target.type || '') || (key !== 'z' && key !== 'y')) {
+            return;
+        }
+        e.preventDefault();
+        undoLast(key === 'y' || e.shiftKey);
+    });
     const numOrNull = (s) => (s.trim() === '' || isNaN(Number(s)) ? null : Number(s));
     const check = (label, value, set, rebuild) =>
         el('label', {}, el('input', { type: 'checkbox', checked: !!value, onchange: (e) => (set(e.target.checked), changed(rebuild)) }), label);
@@ -980,7 +989,7 @@
         view = null;
         sendFiles([]);
     };
-    $('b-undo').onclick = undoLast;
+    $('b-undo').onclick = $('b-undo2').onclick = () => undoLast();
     $('b-mark').onclick = () => {
         marking = !marking;
         $('b-mark').classList.toggle('on', marking);
@@ -1064,6 +1073,6 @@
             status(m.text);
         }
     });
-    window.dataPlotter = { get opt() { return opt; }, get charts() { return charts; }, exportCanvas, parseTable, fmt, valueAt, crossings, get undo() { return undo; }, get view() { return view; } }; // for tests
+    window.dataPlotter = { get opt() { return opt; }, get charts() { return charts; }, exportCanvas, parseTable, fmt, valueAt, crossings, get undo() { return undo; }, get redo() { return redo; }, get view() { return view; } }; // for tests
     vscode.postMessage({ type: 'ready' });
 })();

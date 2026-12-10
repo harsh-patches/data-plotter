@@ -11,7 +11,11 @@ button.on { color: var(--accent); border-color: var(--accent); }
 button .codicon { vertical-align: text-bottom; }
 #status { color: var(--muted); margin-left: 6px; overflow: hidden; text-overflow: ellipsis; }
 #rows { margin-left: auto; color: var(--muted); padding-right: 4px; }
-@media (max-width: 900px) { #bar button { font-size: 0; padding: 3px 7px; } #bar button .codicon { font-size: 16px; } #live-label { display: none; } }
+.menu-list { position: fixed; z-index: 20; display: flex; flex-direction: column; gap: 2px; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3); }
+.menu-list[hidden] { display: none; }
+.menu-list button { text-align: left; border-color: transparent; background: none; }
+.menu-list button:hover { background: var(--panel); }
+@media (max-width: 420px) { #bar > button, .menu > button { font-size: 0; padding: 3px 7px; } #bar > button .codicon, .menu > button .codicon { font-size: 16px; } }
 
 #title { text-align: center; font-weight: 600; font-size: 15px; flex: 0 0 auto; }
 #title:empty { display: none; }
@@ -21,6 +25,10 @@ button .codicon { vertical-align: text-bottom; }
 .cell { display: inline-block; vertical-align: top; }
 .u-title { font-size: 13px; font-weight: 600; padding: 2px 0; }
 body.marking .u-over { cursor: crosshair; }
+/* the little x that removes a line: appears while the mouse is over the plot, never in saved images */
+.line-x { position: absolute; width: 15px; height: 15px; margin: -7px 0 0 -7px; padding: 0; border-radius: 50%; font-size: 10px; line-height: 13px; text-align: center; opacity: 0; cursor: pointer; }
+.u-over:hover .line-x { opacity: 0.9; }
+.line-x:hover { color: #fff; background: #d9534f; border-color: #d9534f; }
 button:disabled { opacity: 0.45; cursor: default; border-color: var(--line); }
 .uplot { color: var(--fg); }
 

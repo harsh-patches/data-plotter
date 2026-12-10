@@ -259,8 +259,8 @@
     }
     function homeX(u) {
         const d = u.data[0];
-        let lo = opt.xMin ?? d[0];
-        let hi = opt.xMax ?? d[d.length - 1];
+        let lo = u.panel.xMin ?? opt.xMin ?? d[0];
+        let hi = u.panel.xMax ?? opt.xMax ?? d[d.length - 1];
         if (!(hi > lo)) {
             lo = (lo ?? 0) - 1;
             hi = lo + 2;
@@ -326,9 +326,20 @@
     /** The lines from the Lines tab, drawn over a finished plot, with the values where they meet each series. */
     function drawLines(u) {
         const lines = opt.lines.filter((l) => l.value != null);
+        u.over.querySelectorAll('.line-x').forEach((b) => b.remove());
         if (!lines.length) {
             return;
         }
+        const handle = (line, left, top) => {
+            if (u.still) {
+                return;
+            }
+            const stop = (e) => e.stopPropagation(); // not a zoom drag, not a new mark
+            u.over.appendChild(el('button', {
+                className: 'line-x', title: 'Remove this line', style: `left:${left}px;top:${top}px`, onmousedown: stop, ondblclick: stop,
+                onclick: (e) => (stop(e), opt.lines.splice(opt.lines.indexOf(line), 1), changed(!$('dialog').hidden))
+            }, '✕'));
+        };
         const t = THEMES[theme()];
         const s = uPlot.pxRatio;
         const { ctx, bbox: b } = u;
@@ -378,6 +389,7 @@
                 }
                 const flip = px > right - 90 * s;
                 rule(px, b.top, px, b.top + b.height, color);
+                handle(line, (px - b.left) / s, b.height / s - 9);
                 tag(line.label || xName() + ' = ' + fmt(v, d), px + (flip ? -5 : 5) * s, b.top + 3 * s, color, flip ? 'right' : 'left', 'top');
                 shown.forEach((on, i) => {
                     const y = on && line.values ? valueAt(xs, u.data[i], v, u.span) : null;
@@ -393,6 +405,7 @@
                     continue;
                 }
                 rule(b.left, py, right, py, color);
+                handle(line, 9, (py - b.top) / s);
                 tag(line.label || 'y = ' + fmt(v, d), right - 4 * s, py - 3 * s, color, 'right', 'bottom');
                 const [i0, i1] = u.series[0].idxs || [0, xs.length - 1];
                 shown.forEach((on, i) => {
@@ -482,7 +495,7 @@
         });
         const yRange = (u, min, max) => {
             const auto = min == null ? [0, 1] : opt.yLog ? uPlot.rangeLog(min, max, 10, true) : uPlot.rangeNum(min, max, 0.1, true);
-            return [opt.yMin ?? auto[0], opt.yMax ?? auto[1]];
+            return [panel.yMin ?? opt.yMin ?? auto[0], panel.yMax ?? opt.yMax ?? auto[1]];
         };
         const yName = panel.yLabel || opt.yLabel || (ordered.length <= 3 ? ordered.map((s) => labelOf(s.key)).join(', ') : '');
         const labelChars = Math.max(xName().length, ...ordered.map((s) => labelOf(s.key).length));
@@ -552,6 +565,7 @@
             data,
             host
         );
+        u.panel = panel;
         u.colors = [null, ...colors];
         u.span = tables.length > 1;
         u.still = still;
@@ -903,10 +917,13 @@
                             el('div', { className: 'row' },
                                 text(g.title, (v) => (g.title = v), 'title'),
                                 text(g.xLabel, (v) => (g.xLabel = v), 'X label'),
-                                text(g.yLabel, (v) => (g.yLabel = v), 'Y label')))),
+                                text(g.yLabel, (v) => (g.yLabel = v), 'Y label')),
+                            el('div', { className: 'row' },
+                                field('X from', number(g.xMin, (v) => ((g.xMin = v), (view = null)))), field('to', number(g.xMax, (v) => ((g.xMax = v), (view = null)))),
+                                field('Y from', number(g.yMin, (v) => (g.yMin = v))), field('to', number(g.yMax, (v) => (g.yMax = v)))))),
                     el('div', { className: 'row' },
                         el('button', { disabled: opt.groups.length >= maxGroups(), onclick: () => (opt.groups.push({ keys: [] }), showTab()) }, 'Add group')),
-                    el('div', { className: 'hint' }, 'Each group is one subplot with its own title and axis labels; a series can be in several groups. Series in no group get a subplot of their own. Subplots that do not fit side by side continue on the next row.')
+                    el('div', { className: 'hint' }, 'Each group is one subplot with its own title, axis labels and ranges (empty = as in the Axes tab); a series can be in several groups. Series in no group get a subplot of their own. Subplots that do not fit side by side continue on the next row.')
                 ],
                 el('h4', {}, 'Legend and cursor'),
                 el('div', { className: 'row' },
@@ -927,7 +944,8 @@
                 text(l.label, (v) => (l.label = v), 'label (optional)'),
                 colour(l.color || THEMES[theme()].mark, (v) => (l.color = v), 'Line colour'),
                 check('values', l.values, (on) => (l.values = on)),
-                l.axis === 'x' ? check('in legend', l.legend, (on) => (opt.lines.forEach((o) => delete o.legend), on && (l.legend = true)), true) : null,
+                Object.assign(check('in legend', l.legend, (on) => (opt.lines.forEach((o) => delete o.legend), on && (l.legend = true)), true),
+                    { style: l.axis === 'x' ? '' : 'visibility:hidden' }), // kept in place for Y lines so the columns line up
                 el('button', { title: 'Remove this line', onclick: () => (opt.lines.splice(i, 1), changed(true)) }, '✕'))),
         el('div', { className: 'row' }, el('button', { onclick: () => (opt.lines.push({ axis: 'x', value: null, values: true }), showTab()) }, 'Add line')),
         el('div', { className: 'hint' }, '"values" writes the number where the line meets each series: the Y value beside a vertical line, the X value above a horizontal one (worked out between the two nearest samples). ' +
@@ -936,7 +954,7 @@
     ];
     function showTab() {
         $('b-undo').disabled = !undo.length;
-        $('tabs').replaceChildren(...Object.keys(TABS).map((name) =>
+        $('tabs').replaceChildren(...Object.keys(TABS).sort().map((name) =>
             el('button', { className: name === tab ? 'on' : '', onclick: () => ((tab = name), showTab()) }, name)));
         $('dialog-body').replaceChildren(...TABS[tab]().flat(3).filter(Boolean));
     }
@@ -966,9 +984,32 @@
     $('b-mark').onclick = () => {
         marking = !marking;
         $('b-mark').classList.toggle('on', marking);
+        $('mark-label').textContent = marking ? 'Mark on' : 'Mark off';
         document.body.classList.toggle('marking', marking);
-        status(marking ? 'Click on the plot to mark an X value; click a mark to remove it.' : '');
+        $('b-view').classList.toggle('on', marking || live); // the closed menu still shows that something is switched on
+        status(marking ? 'Mark is on: click on the plot to mark an X value.' : '');
     };
+    $('b-clear').onclick = () => {
+        opt.lines = [];
+        changed(!$('dialog').hidden);
+    };
+    // The two toolbar menus: open under their button, close on any click.
+    document.querySelectorAll('.menu').forEach((menu) => {
+        const [button, list] = menu.children;
+        button.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const open = list.hidden;
+            document.querySelectorAll('.menu-list').forEach((l) => (l.hidden = true));
+            if (open) {
+                const r = button.getBoundingClientRect();
+                list.hidden = false;
+                list.style.top = r.bottom + 2 + 'px';
+                list.style.left = Math.max(2, Math.min(r.left, innerWidth - list.offsetWidth - 2)) + 'px';
+            }
+        });
+    });
+    window.addEventListener('click', () => document.querySelectorAll('.menu-list').forEach((l) => (l.hidden = true)));
+    window.addEventListener('blur', () => document.querySelectorAll('.menu-list').forEach((l) => (l.hidden = true)));
     $('b-theme').onclick = () => {
         themeSetting = theme() === 'light' ? 'dark' : 'light';
         render();
@@ -992,6 +1033,7 @@
     $('b-live').onclick = () => {
         live = !live;
         $('b-live').classList.toggle('on', live);
+        $('b-view').classList.toggle('on', marking || live);
         $('live-label').textContent = live ? 'Live on' : 'Live off';
         vscode.postMessage({ type: 'live', on: live });
     };

@@ -10,13 +10,24 @@
 <body class="{{THEME}}">
 <div id="bar">
   <button id="b-options" title="Plot options"><i class="codicon codicon-gear"></i> Options</button>
-  <button id="b-theme" title="Switch all plots between light and dark"><i class="codicon codicon-color-mode"></i> Theme</button>
-  <button id="b-save" title="Remember these options for files with this name"><i class="codicon codicon-save-all"></i> Save to workspace</button>
-  <button id="b-png" title="Save the plot as a PNG image"><i class="codicon codicon-device-camera"></i> Save as PNG</button>
-  <button id="b-copy" title="Copy the plot as an image"><i class="codicon codicon-clippy"></i> Copy to clipboard</button>
-  <button id="b-refresh" title="Read the file again"><i class="codicon codicon-refresh"></i> Refresh</button>
-  <button id="b-live" title="Redraw automatically when the file changes"><i class="codicon codicon-pulse"></i> <span id="live-label">Live off</span></button>
-  <button id="b-mark" title="Mark an X value: click on the plot to pin a line there and read the values"><i class="codicon codicon-pinned"></i> Mark</button>
+  <span class="menu">
+    <button id="b-view" title="Live, Mark, Theme"><i class="codicon codicon-eye"></i> View <i class="codicon codicon-chevron-down"></i></button>
+    <div class="menu-list" hidden>
+      <button id="b-live" title="Redraw automatically when the file changes"><i class="codicon codicon-pulse"></i> <span id="live-label">Live off</span></button>
+      <button id="b-mark" title="While on, a click on the plot pins a line at that X and shows the values there"><i class="codicon codicon-pinned"></i> <span id="mark-label">Mark off</span></button>
+      <button id="b-clear" title="Remove every line added with Mark or in the Lines tab"><i class="codicon codicon-clear-all"></i> Remove all marks and lines</button>
+      <button id="b-theme" title="Switch all plots between light and dark"><i class="codicon codicon-color-mode"></i> Theme</button>
+    </div>
+  </span>
+  <button id="b-refresh" title="Read the file again and return to the full range"><i class="codicon codicon-refresh"></i> Refresh</button>
+  <span class="menu">
+    <button id="b-out" title="Copy or save the plot, save the options"><i class="codicon codicon-save"></i> Save <i class="codicon codicon-chevron-down"></i></button>
+    <div class="menu-list" hidden>
+      <button id="b-copy" title="Copy the plot as an image"><i class="codicon codicon-clippy"></i> Copy to clipboard</button>
+      <button id="b-png" title="Save the plot as a PNG image"><i class="codicon codicon-device-camera"></i> Save as PNG</button>
+      <button id="b-save" title="Remember these options for files with this name"><i class="codicon codicon-save-all"></i> Save to workspace</button>
+    </div>
+  </span>
   <span id="status"></span>
   <span id="rows"></span>
 </div>

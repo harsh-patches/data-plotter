@@ -16,6 +16,7 @@
   <button id="b-copy" title="Copy the plot as an image"><i class="codicon codicon-clippy"></i> Copy to clipboard</button>
   <button id="b-refresh" title="Read the file again"><i class="codicon codicon-refresh"></i> Refresh</button>
   <button id="b-live" title="Redraw automatically when the file changes"><i class="codicon codicon-pulse"></i> <span id="live-label">Live off</span></button>
+  <button id="b-mark" title="Mark an X value: click on the plot to pin a line there and read the values"><i class="codicon codicon-pinned"></i> Mark</button>
   <span id="status"></span>
   <span id="rows"></span>
 </div>
@@ -25,7 +26,7 @@
   <div id="dialog-box">
     <div id="dialog-head"><b>Options</b><span id="tabs"></span><button id="b-close" title="Close"><i class="codicon codicon-close"></i></button></div>
     <div id="dialog-body"></div>
-    <div id="dialog-foot"><span id="dialog-error"></span><button id="b-reset">Reset to defaults</button><button id="b-done">Close</button></div>
+    <div id="dialog-foot"><button id="b-reset" title="Back to the automatic plot of this file">Reset to defaults</button><span id="dialog-error"></span><button id="b-undo" title="Take back the last change">Undo</button><button id="b-done" title="Keep these changes and close">Save</button></div>
   </div>
 </div>
 <script src="{{BASE}}/uPlot.iife.min.js"></script>

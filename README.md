@@ -19,15 +19,19 @@ Drag across the plot to zoom, double-click to go back.
 | Theme | Light / dark for every plot; remembered (`dataPlotter.theme`: `light`, `dark`, `auto`) |
 | Save to workspace | Remembers the options for files with this name in `.vscode/data-plotter.json` |
 | Save as PNG / Copy to clipboard | The plot as an image, at the PNG size from Options or as on screen |
-| Refresh | Reads the file again |
+| Refresh | Reads the file again and returns to the full range |
 | Live off / on | Redraw automatically when the file changes (off by default) |
+| Mark | While on, a click on the plot pins a vertical line at that sample and shows the values there; a click on the line removes it |
 
 ## Options
 
 - **Data**: X column or Row index; Y columns; columns from another file; computed columns (`position * 2`, `sqrt(a*a + b*b)`, `col("my column") - 1`).
-- **Series**: label, colour, width, show, points.
+- **Series**: label, colour, width, opacity, marker shape.
 - **Axes**: X and Y labels, fixed range, log scale, number of digits, axis colour, grid.
-- **Layout**: title, subplots (stacked, side by side, grid), subplot groups, legend, values under the cursor, cursor, PNG size.
+- **Layout**: title, subplots (stacked, side by side, grid), subplot groups each with their own title and axis labels, legend, values under the cursor, cursor, PNG size.
+- **Lines**: vertical (`X =`) and horizontal (`Y =`) lines, optionally with the values where they meet each series, and one vertical line whose values the legend shows (also in saved images).
+
+In the dialog, **Undo** takes back the last change, **Save** keeps the changes and closes, **Reset to defaults** goes back to the automatic plot. Use **Save to workspace** in the toolbar to remember the options for next time.
 
 Columns from another file are drawn against that file's own X values: its column with the same name as X, otherwise its first column.
 

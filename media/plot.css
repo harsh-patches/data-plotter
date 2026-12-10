@@ -15,9 +15,13 @@ button .codicon { vertical-align: text-bottom; }
 
 #title { text-align: center; font-weight: 600; font-size: 15px; flex: 0 0 auto; }
 #title:empty { display: none; }
-#plots { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; }
-#plots.scroll { overflow-y: auto; }
+#plots { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; position: relative; }
+.sheet { position: absolute; inset: 0; overflow: hidden; }
+.sheet.scroll { overflow-y: auto; }
 .cell { display: inline-block; vertical-align: top; }
+.u-title { font-size: 13px; font-weight: 600; padding: 2px 0; }
+body.marking .u-over { cursor: crosshair; }
+button:disabled { opacity: 0.45; cursor: default; border-color: var(--line); }
 .uplot { color: var(--fg); }
 
 /* Legend: fixed-size cells in a grid, so values changing under the cursor never move anything. */
@@ -47,6 +51,7 @@ button .codicon { vertical-align: text-bottom; }
 #dialog-body input[type=text], #dialog-body input[type=number], #dialog-body select {
     font: inherit; color: var(--fg); background: var(--input); border: 1px solid var(--line); border-radius: 3px; padding: 2px 5px; box-sizing: border-box; }
 #dialog-body input[type=number] { width: 9ch; }
+#dialog-body input[type=range] { width: 70px; }
 #dialog-body input[type=color] { width: 30px; height: 22px; padding: 0; border: 1px solid var(--line); background: none; }
 .row { display: flex; align-items: center; gap: 6px; margin: 3px 0; flex-wrap: wrap; }
 .row > input[type=text] { flex: 1; min-width: 8ch; }

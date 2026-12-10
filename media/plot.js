@@ -7,8 +7,8 @@
     const SEP = '::'; // key of a column from another file: "<file name>::<column>"
     const PALETTE = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf'];
     const THEMES = {
-        light: { bg: '#ffffff', fg: '#1f1f1f', axis: '#000000', grid: '#e0e0e0' },
-        dark: { bg: '#1e1e1e', fg: '#d4d4d4', axis: '#ffffff', grid: '#3a3a3a' }
+        light: { bg: '#ffffff', fg: '#1f1f1f', axis: '#000000', grid: '#e0e0e0', mark: '#555555' },
+        dark: { bg: '#1e1e1e', fg: '#d4d4d4', axis: '#ffffff', grid: '#3a3a3a', mark: '#b0b0b0' }
     };
 
     let files = []; // [{path, name, table: {names, cols, rows}, error}] — files[0] is the file being plotted
@@ -18,9 +18,11 @@
     let themeSetting = 'light';
     let charts = [];
     let view = null; // {min, max} while zoomed in, null at the home range
-    let busy = false; // true while we set scales ourselves
     let live = false;
+    let marking = false; // "Mark" in the toolbar: a click on the plot pins a vertical line there
     let tab = 'Data';
+    let undo = []; // earlier states of opt, as JSON
+    let snap = ''; // opt as it was after the last change
 
     // ---------------------------------------------------------------- data
 
@@ -182,7 +184,7 @@
             files: [], computed: [], style: {},
             title: '', xLabel: '', yLabel: '', digits: null, axisColor: '', grid: true,
             xMin: null, xMax: null, yMin: null, yMax: null, xLog: false, yLog: false,
-            layout: 'single', groups: [],
+            layout: 'single', groups: [], lines: [],
             legend: true, liveLegend: true, cursor: true,
             pngW: null, pngH: null
         };
@@ -197,24 +199,32 @@
         if (opt.x !== ROW && !mainNames().includes(opt.x)) {
             opt.x = d.x;
         }
-        opt.y = opt.y.filter((k) => keys.includes(k));
-        if (!opt.y.length) {
+        const had = opt.y.length;
+        opt.y = keys.filter((k) => opt.y.includes(k)); // always in file order, whatever order they were ticked in
+        if (!opt.y.length && had) {
             opt.y = d.y.filter((k) => k !== opt.x || d.y.length === 1);
         }
-        opt.groups.forEach((g) => g.splice(0, g.length, ...g.filter((k) => opt.y.includes(k)))); // in place: the dialog holds these arrays
+        opt.groups = opt.groups.map((g) => (Array.isArray(g) ? { keys: g } : g)); // older saved options stored plain lists
+        opt.groups.forEach((g) => (g.keys = (g.keys || []).filter((k) => opt.y.includes(k))));
+        opt.lines = (opt.lines || []).filter((l) => l && (l.axis === 'x' || l.axis === 'y'));
     }
     const styleOf = (key) => opt.style[key] || {};
     const labelOf = (key) => styleOf(key).label || key.replace(SEP, ': ');
-    const colorOf = (key) => styleOf(key).color || PALETTE[opt.y.indexOf(key) % PALETTE.length];
+    /** A series keeps its colour when other columns are ticked or unticked: it depends on the column's place in the file. */
+    function colorOf(key) {
+        const all = allKeys().filter((k) => k !== opt.x);
+        return styleOf(key).color || PALETTE[Math.max(all.indexOf(key), 0) % PALETTE.length];
+    }
+    const rgba = (hex, a) => (a == null || a >= 1 ? hex : `rgba(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(',')},${a})`);
     const maxGroups = () => (opt.y.length < 2 ? 0 : Math.min(Math.pow(2, Math.min(opt.y.length, 10)) - 1, 64));
-    /** The subplots: one list of series keys per plot. */
+    /** The subplots: {keys, title, xLabel, yLabel} per plot. */
     function panels() {
         if (opt.layout === 'single') {
-            return [opt.y];
+            return [{ keys: opt.y }];
         }
-        const groups = opt.groups.filter((g) => g.length);
-        const grouped = new Set(groups.flat());
-        return [...groups, ...opt.y.filter((k) => !grouped.has(k)).map((k) => [k])];
+        const groups = opt.groups.filter((g) => g.keys.length);
+        const grouped = new Set(groups.flatMap((g) => g.keys));
+        return [...groups, ...opt.y.filter((k) => !grouped.has(k)).map((k) => ({ keys: [k] }))];
     }
 
     // ---------------------------------------------------------------- drawing
@@ -259,18 +269,202 @@
     }
     /** Put every chart at the zoomed range, or at the home range. */
     function applyView(list) {
-        busy = true;
         list.forEach((u) => {
             const [lo, hi] = view ? [view.min, view.max] : homeX(u);
             u.setScale('x', { min: lo, max: hi });
         });
-        busy = false;
     }
 
-    function makeChart(host, keys, width, height, still) {
+    /** Value of a series at x, linear between the two neighbouring samples; null outside the data or inside a gap. */
+    function valueAt(xs, ys, x, span) {
+        const n = xs.length;
+        if (!n || !(x >= xs[0] && x <= xs[n - 1])) {
+            return null;
+        }
+        let lo = 0;
+        let hi = n - 1;
+        while (hi - lo > 1) {
+            const m = (lo + hi) >> 1;
+            xs[m] <= x ? (lo = m) : (hi = m);
+        }
+        if (xs[hi] === x) {
+            lo = hi;
+        }
+        if (xs[lo] === x && ys[lo] != null) {
+            return ys[lo];
+        }
+        if (span) {
+            while (lo > 0 && ys[lo] == null) lo--;
+            while (hi < n - 1 && ys[hi] == null) hi++;
+        }
+        if (lo === hi || ys[lo] == null || ys[hi] == null) {
+            return null;
+        }
+        return ys[lo] + ((ys[hi] - ys[lo]) * (x - xs[lo])) / (xs[hi] - xs[lo]);
+    }
+    /** X positions where a series passes through the value v, between samples i0 and i1 (at most 40). */
+    function crossings(xs, ys, v, i0, i1, span) {
+        const out = [];
+        let p = -1;
+        for (let i = i0; i <= i1 && out.length < 40; i++) {
+            if (ys[i] == null) {
+                p = span ? p : -1;
+                continue;
+            }
+            if (ys[i] === v) {
+                (p < 0 || ys[p] !== v) && out.push(xs[i]);
+            } else if (p >= 0 && (ys[p] - v) * (ys[i] - v) < 0) {
+                out.push(xs[p] + ((v - ys[p]) * (xs[i] - xs[p])) / (ys[i] - ys[p]));
+            }
+            p = i;
+        }
+        return out;
+    }
+    const xName = () => (opt.x === ROW ? 'index' : opt.x);
+    const pinned = () => (opt.legend ? opt.lines.find((l) => l.axis === 'x' && l.legend && l.value != null) : null);
+
+    /** The lines from the Lines tab, drawn over a finished plot, with the values where they meet each series. */
+    function drawLines(u) {
+        const lines = opt.lines.filter((l) => l.value != null);
+        if (!lines.length) {
+            return;
+        }
+        const t = THEMES[theme()];
+        const s = uPlot.pxRatio;
+        const { ctx, bbox: b } = u;
+        const [xs] = u.data;
+        const right = b.left + b.width;
+        const inside = (v, lo, hi) => v === v && v >= lo - 1 && v <= hi + 1;
+        ctx.save();
+        ctx.font = `${11 * s}px system-ui, sans-serif`;
+        ctx.lineJoin = 'round';
+        const tag = (str, x, y, color, align, base) => {
+            ctx.textAlign = align;
+            ctx.textBaseline = base;
+            ctx.lineWidth = 3 * s;
+            ctx.strokeStyle = t.bg;
+            ctx.strokeText(str, x, y); // a halo in the background colour keeps the number readable over lines
+            ctx.fillStyle = color;
+            ctx.fillText(str, x, y);
+        };
+        const dot = (x, y, color) => {
+            ctx.beginPath();
+            ctx.arc(x, y, 3.5 * s, 0, 2 * Math.PI);
+            ctx.fillStyle = t.bg;
+            ctx.fill();
+            ctx.lineWidth = 1.5 * s;
+            ctx.strokeStyle = color;
+            ctx.stroke();
+        };
+        const rule = (x0, y0, x1, y1, color) => {
+            ctx.beginPath();
+            ctx.setLineDash([5 * s, 4 * s]);
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+            ctx.lineWidth = s;
+            ctx.strokeStyle = color;
+            ctx.stroke();
+            ctx.setLineDash([]);
+        };
+        const d = digits();
+        const shown = u.series.map((sr, i) => i > 0 && sr.show);
+        for (const line of lines) {
+            const color = line.color || t.mark;
+            const v = line.value;
+            if (line.axis === 'x') {
+                const px = Math.round(u.valToPos(v, 'x', true));
+                if (!inside(px, b.left, right)) {
+                    continue;
+                }
+                const flip = px > right - 90 * s;
+                rule(px, b.top, px, b.top + b.height, color);
+                tag(line.label || xName() + ' = ' + fmt(v, d), px + (flip ? -5 : 5) * s, b.top + 3 * s, color, flip ? 'right' : 'left', 'top');
+                shown.forEach((on, i) => {
+                    const y = on && line.values ? valueAt(xs, u.data[i], v, u.span) : null;
+                    const py = y == null ? NaN : u.valToPos(y, 'y', true);
+                    if (inside(py, b.top, b.top + b.height)) {
+                        dot(px, py, u.colors[i]);
+                        tag(fmt(y, d), px + (flip ? -7 : 7) * s, py, u.colors[i], flip ? 'right' : 'left', 'middle');
+                    }
+                });
+            } else {
+                const py = Math.round(u.valToPos(v, 'y', true));
+                if (!inside(py, b.top, b.top + b.height)) {
+                    continue;
+                }
+                rule(b.left, py, right, py, color);
+                tag(line.label || 'y = ' + fmt(v, d), right - 4 * s, py - 3 * s, color, 'right', 'bottom');
+                const [i0, i1] = u.series[0].idxs || [0, xs.length - 1];
+                shown.forEach((on, i) => {
+                    const hits = on && line.values ? crossings(xs, u.data[i], v, Math.max(i0 - 1, 0), Math.min(i1 + 1, xs.length - 1), u.span) : [];
+                    hits.forEach((x) => {
+                        const px = u.valToPos(x, 'x', true);
+                        if (inside(px, b.left, right)) {
+                            dot(px, py, u.colors[i]);
+                            tag(fmt(x, d), px, py - 6 * s, u.colors[i], 'center', 'bottom');
+                        }
+                    });
+                });
+            }
+        }
+        ctx.restore();
+    }
+    /** With a line marked "in legend", the legend shows the values at that X whenever the cursor is not giving its own. */
+    function pinLegend(u) {
+        const pin = pinned();
+        if (!pin || (opt.liveLegend && !u.still && u.cursor.idx != null)) {
+            return;
+        }
+        const rows = [...u.root.querySelectorAll('.u-legend .u-series')];
+        rows.forEach((row, r) => {
+            const i = u.series.length - rows.length + r;
+            const cell = row.querySelector('.u-value');
+            if (cell) {
+                cell.textContent = fmt(i === 0 ? pin.value : valueAt(u.data[0], u.data[i], pin.value, u.span), digits());
+            }
+        });
+    }
+    /** Marker shapes other than the round dot uPlot draws itself. */
+    function markerPaths(shape, size) {
+        return (u, si, i0, i1, only) => {
+            const r = (size / 2) * uPlot.pxRatio;
+            const path = new Path2D();
+            const xs = u.data[0];
+            const ys = u.data[si];
+            const one = (i) => {
+                if (ys[i] == null) {
+                    return;
+                }
+                const x = Math.round(u.valToPos(xs[i], 'x', true));
+                const y = Math.round(u.valToPos(ys[i], 'y', true));
+                if (shape === 'square') {
+                    path.rect(x - r, y - r, 2 * r, 2 * r);
+                } else if (shape === 'triangle' || shape === 'diamond') {
+                    const pts = shape === 'triangle' ? [[0, -1.15], [1.1, 0.85], [-1.1, 0.85]] : [[0, -1.3], [1.1, 0], [0, 1.3], [-1.1, 0]];
+                    pts.forEach(([dx, dy], k) => (k ? path.lineTo(x + dx * r, y + dy * r) : path.moveTo(x + dx * r, y + dy * r)));
+                    path.closePath();
+                } else {
+                    const a = shape === 'cross' ? [[-1, -1, 1, 1], [1, -1, -1, 1]] : [[-1.2, 0, 1.2, 0], [0, -1.2, 0, 1.2]];
+                    a.forEach(([x0, y0, x1, y1]) => (path.moveTo(x + x0 * r, y + y0 * r), path.lineTo(x + x1 * r, y + y1 * r)));
+                }
+            };
+            if (only) {
+                only.forEach(one);
+            } else {
+                for (let i = i0; i <= i1; i++) one(i);
+            }
+            const clip = new Path2D();
+            clip.rect(u.bbox.left - 2 * r, u.bbox.top - 2 * r, u.bbox.width + 4 * r, u.bbox.height + 4 * r);
+            return { stroke: path, fill: path, clip, flags: 3 };
+        };
+    }
+
+    const MARKERS = [['', 'none'], ['circle', '● circle'], ['square', '■ square'], ['triangle', '▲ triangle'], ['diamond', '◆ diamond'], ['cross', '✕ cross'], ['plus', '+ plus']];
+
+    function makeChart(host, panel, width, height, still) {
         const t = THEMES[theme()];
         const byFile = new Map();
-        keys.forEach((k) => {
+        panel.keys.forEach((k) => {
             const c = columnOf(k);
             if (c) {
                 byFile.set(c.file, [...(byFile.get(c.file) || []), { key: k, y: c.y }]);
@@ -290,34 +484,44 @@
             const auto = min == null ? [0, 1] : opt.yLog ? uPlot.rangeLog(min, max, 10, true) : uPlot.rangeNum(min, max, 0.1, true);
             return [opt.yMin ?? auto[0], opt.yMax ?? auto[1]];
         };
-        const xName = opt.x === ROW ? 'index' : opt.x;
-        const yName = opt.yLabel || (ordered.length <= 3 ? ordered.map((s) => labelOf(s.key)).join(', ') : '');
-        const labelChars = Math.max(xName.length, ...ordered.map((s) => labelOf(s.key).length));
-        const valChars = opt.liveLegend && !still ? Math.max(d + 7, 12) + 1 : 0;
+        const yName = panel.yLabel || opt.yLabel || (ordered.length <= 3 ? ordered.map((s) => labelOf(s.key)).join(', ') : '');
+        const labelChars = Math.max(xName().length, ...ordered.map((s) => labelOf(s.key).length));
+        const values = !!pinned() || (opt.liveLegend && !still); // does the legend carry numbers?
+        const valChars = values ? Math.max(d + 7, 12) + 1 : 0;
         host.style.setProperty('--val', valChars + 'ch');
         host.style.setProperty('--cell', Math.min(labelChars, 40) + valChars + 7 + 'ch');
+        const colors = ordered.map((s) => colorOf(s.key));
 
         const u = new uPlot(
             {
                 width, height,
+                title: panel.title || undefined,
                 series: [
-                    { label: xName, value },
-                    ...ordered.map((s) => {
+                    { label: xName(), value },
+                    ...ordered.map((s, i) => {
                         const st = styleOf(s.key);
-                        const stroke = colorOf(s.key);
+                        const stroke = rgba(colors[i], st.alpha);
+                        const lw = st.width || 2;
+                        const marker = st.marker || (st.points ? 'circle' : '');
+                        const size = Math.max(lw * 3, 6);
                         return {
-                            label: labelOf(s.key), stroke, width: st.width || 1.5, show: !st.hide, value,
-                            spanGaps: tables.length > 1, points: { show: st.points ? true : false, size: 5, fill: stroke }
+                            label: labelOf(s.key), stroke, width: lw, value, spanGaps: tables.length > 1,
+                            points: {
+                                show: !!marker, size, width: Math.max(lw * 0.6, 1), stroke, fill: stroke,
+                                ...(marker && marker !== 'circle' ? { paths: markerPaths(marker, size) } : {})
+                            }
                         };
                     })
                 ],
-                axes: [axis(opt.xLabel || xName), { ...axis(yName), size: (self, vals) => (vals ? Math.max(...vals.map((v) => v.length), 3) * 7.5 + 30 : 50) }],
+                axes: [axis(panel.xLabel || opt.xLabel || xName()), { ...axis(yName), size: (self, vals) => (vals ? Math.max(...vals.map((v) => v.length), 3) * 7.5 + 30 : 50) }],
                 scales: { x: { time: false, distr: opt.xLog ? 3 : 1 }, y: { distr: opt.yLog ? 3 : 1, range: yRange } },
-                legend: { show: opt.legend, live: opt.liveLegend && !still },
+                legend: { show: opt.legend, live: values },
                 cursor: {
                     show: opt.cursor && !still,
                     sync: still ? undefined : { key: 'data-plotter' },
                     drag: { x: true, y: false },
+                    // the point under the cursor: a ring in the series colour, filled with the background, so it stands out from the line
+                    points: { size: 11, width: 2.5, stroke: (self, i) => colors[i - 1], fill: t.bg },
                     bind: {
                         dblclick: () => () => {
                             view = null;
@@ -327,12 +531,18 @@
                     }
                 },
                 hooks: {
+                    draw: [drawLines],
+                    setLegend: [pinLegend],
                     setScale: [
                         (self, key) => {
-                            if (key !== 'x' || busy || still) {
+                            if (key !== 'x' || !self.ready) {
                                 return;
                             }
                             const { min, max } = self.scales.x;
+                            const [lo, hi] = view ? [view.min, view.max] : homeX(self);
+                            if ((min === lo && max === hi) || !(max > min)) {
+                                return; // our own applyView, not a zoom
+                            }
                             view = { min, max }; // a drag zoom on one subplot applies to all of them
                             applyView(charts.filter((c) => c !== self));
                         }
@@ -342,50 +552,96 @@
             data,
             host
         );
+        u.colors = [null, ...colors];
+        u.span = tables.length > 1;
+        u.still = still;
+        if (!still) {
+            // "Mark" in the toolbar: a click (not a drag) pins a vertical line at the sample under the cursor; a click on a line removes it
+            let down = null;
+            u.over.addEventListener('mousedown', (e) => (down = [e.clientX, e.clientY]));
+            let wait;
+            u.over.addEventListener('dblclick', () => clearTimeout(wait)); // a double-click resets the zoom, it is not a mark
+            u.over.addEventListener('click', (e) => {
+                const i = u.cursor.idx;
+                const left = u.cursor.left;
+                clearTimeout(wait);
+                if (!marking || i == null || !down || Math.abs(e.clientX - down[0]) + Math.abs(e.clientY - down[1]) > 4) {
+                    return;
+                }
+                wait = setTimeout(() => {
+                    const near = opt.lines.findIndex((l) => l.axis === 'x' && l.value != null && Math.abs(u.valToPos(l.value, 'x') - left) < 6);
+                    if (near >= 0) {
+                        opt.lines.splice(near, 1);
+                    } else {
+                        opt.lines.push({ axis: 'x', value: u.data[0][i], values: true, legend: !opt.lines.some((l) => l.legend) });
+                    }
+                    changed(!$('dialog').hidden);
+                }, 250);
+            });
+        }
         return u;
     }
 
-    /** Build every subplot into `host` and size them so plots and legends fit it exactly. */
+    const MIN_W = 240; // narrower than this and side-by-side subplots wrap onto the next row
+    const MIN_H = 110;
+    const gridCols = (list) => Math.max(1, Math.min(list.want, Math.floor(list.host.clientWidth / MIN_W)));
+
+    /** Build every subplot into `host` and size them so plots, titles and legends fit it exactly. */
     async function draw(host, still) {
         host.textContent = '';
         const list = panels();
-        const cols = opt.layout === 'horizontal' ? list.length : opt.layout === 'grid' ? Math.ceil(Math.sqrt(list.length)) : 1;
-        const rows = Math.ceil(list.length / cols);
-        const w = Math.max(Math.floor(host.clientWidth / cols), 160);
-        busy = true;
-        const made = list.map((keys) => {
+        const made = [];
+        made.host = host;
+        made.want = opt.layout === 'horizontal' ? list.length : opt.layout === 'grid' ? Math.ceil(Math.sqrt(list.length)) : 1;
+        const cols = gridCols(made);
+        const w = Math.max(Math.floor(host.clientWidth / cols), 120);
+        const h = Math.max(Math.floor(host.clientHeight / Math.ceil(list.length / cols)) - 40, MIN_H);
+        list.forEach((panel) => {
             const cell = document.createElement('div');
             cell.className = 'cell';
             host.appendChild(cell);
-            return makeChart(cell, keys, w, Math.max(Math.floor(host.clientHeight / rows) - 40, 110), still);
+            made.push(makeChart(cell, panel, w, h, still));
         });
-        made.cols = cols;
         applyView(made);
-        await fit(host, made);
+        await fit(made);
+        made.forEach((u) => {
+            pinLegend(u);
+            u.ready = !still; // from here on a change of the X range is the user zooming
+        });
         return made;
     }
-    /** Resize existing charts to their container. Legends keep a fixed height for a given width, so this settles in one pass. */
-    async function fit(host, list) {
+    /** Resize charts to their container. Legends keep a fixed height for a given width, so this settles at once. */
+    async function fit(list) {
+        const host = list.host;
         if (!list.length || host.clientWidth < 16) {
             return;
         }
-        const cols = list.cols;
-        const rows = Math.ceil(list.length / cols);
-        const w = Math.max(Math.floor(host.clientWidth / cols), 160);
-        list.forEach((u) => u.width !== w && u.setSize({ width: w, height: u.height }));
-        await new Promise((r) => requestAnimationFrame(r)); // legends re-wrap to the new width first
-        let chrome = 0;
-        for (let r = 0; r < rows; r++) {
-            const row = list.slice(r * cols, (r + 1) * cols);
-            chrome += Math.max(...row.map((u) => (u.root.querySelector('.u-legend')?.offsetHeight || 0) + 6));
+        for (let pass = 0; pass < 2; pass++) {
+            const cols = gridCols(list);
+            const rows = Math.ceil(list.length / cols);
+            const w = Math.max(Math.floor(host.clientWidth / cols), 120);
+            list.forEach((u) => u.width !== w && u.setSize({ width: w, height: u.height }));
+            await new Promise((r) => requestAnimationFrame(r)); // legends re-wrap to the new width first
+            let chrome = 0; // height of titles and legends, row by row
+            for (let r = 0; r < rows; r++) {
+                chrome += Math.max(...list.slice(r * cols, (r + 1) * cols).map((u) => u.root.offsetHeight - u.height + 4));
+            }
+            const h = Math.max(Math.floor((host.clientHeight - chrome) / rows), MIN_H);
+            list.forEach((u) => u.height !== h && u.setSize({ width: u.width, height: h }));
+            const scroll = rows * h + chrome > host.clientHeight + 1;
+            if (host.classList.contains('scroll') === scroll) {
+                break;
+            }
+            host.classList.toggle('scroll', scroll); // the scrollbar changes the width: one more pass
         }
-        const h = Math.max(Math.floor((host.clientHeight - chrome) / rows), 110);
-        list.forEach((u) => u.height !== h && u.setSize({ width: u.width, height: h }));
-        host.classList.toggle('scroll', rows * h + chrome > host.clientHeight + 1);
     }
 
     let pending = false;
-    /** Redraw from scratch on the next frame (cheap: uPlot builds a chart in a few milliseconds). */
+    let generation = 0;
+    /**
+     * Redraw from scratch on the next frame (cheap: uPlot builds a chart in a few milliseconds).
+     * The new plots are built out of sight and swapped in once sized, so nothing jumps while options change.
+     */
     function render() {
         if (pending || !opt) {
             return;
@@ -393,18 +649,31 @@
         pending = true;
         requestAnimationFrame(async () => {
             pending = false;
+            const mine = ++generation;
+            const host = $('plots');
             document.body.className = theme();
             $('title').textContent = opt.title;
-            charts.forEach((u) => u.destroy());
-            charts = [];
             if (!opt.y.length) {
-                $('plots').textContent = files[0].error || 'No numeric columns to plot in this file.';
+                charts.forEach((u) => u.destroy());
+                charts = [];
+                host.textContent = files[0].error || (main().names.length ? 'No Y column is ticked (Options, Data tab).' : 'No numeric columns to plot in this file.');
                 return;
             }
-            charts = await draw($('plots'), false);
+            const sheet = el('div', { className: 'sheet', style: 'visibility:hidden' });
+            host.appendChild(sheet);
+            const made = await draw(sheet, false);
+            if (mine !== generation) {
+                made.forEach((u) => u.destroy()); // a newer redraw has started
+                sheet.remove();
+                return;
+            }
+            charts.forEach((u) => u.destroy());
+            [...host.childNodes].forEach((n) => n !== sheet && n.remove());
+            sheet.style.visibility = '';
+            charts = made;
         });
     }
-    new ResizeObserver(() => requestAnimationFrame(() => fit($('plots'), charts))).observe($('plots'));
+    new ResizeObserver(() => requestAnimationFrame(() => charts.length && fit(charts))).observe($('plots'));
 
     // ---------------------------------------------------------------- PNG
 
@@ -419,6 +688,7 @@
         stage.firstChild.textContent = opt.title;
         document.body.appendChild(stage);
         const made = await draw(stage.lastChild, true);
+        const pin = pinned();
         await new Promise((r) => setTimeout(r, 80)); // let uPlot paint
         const s = window.devicePixelRatio || 1;
         const canvas = document.createElement('canvas');
@@ -445,20 +715,37 @@
         made.forEach((u) => {
             const r = at(u.ctx.canvas);
             ctx.drawImage(u.ctx.canvas, r.x, r.y, r.w, r.h);
+            const head = u.root.querySelector('.u-title');
+            if (head) {
+                const h = at(head);
+                ctx.textAlign = 'center';
+                ctx.font = `600 ${13 * s}px system-ui, sans-serif`;
+                ctx.fillStyle = t.fg;
+                ctx.fillText(head.textContent, h.x + h.w / 2, h.y + h.h / 2);
+                ctx.textAlign = 'left';
+            }
             // Without live values uPlot lists only the Y series, so match rows to series from the end.
             const legendRows = [...u.root.querySelectorAll('.u-legend .u-series')];
             legendRows.forEach((row, r) => {
                 const i = u.series.length - legendRows.length + r;
-                if (i === 0 || row.classList.contains('u-off')) {
-                    return; // the X entry carries no line
+                if ((i === 0 && !pin) || row.classList.contains('u-off')) {
+                    return; // the X entry carries no line; it is listed only to say which X the values belong to
                 }
-                const m = at(row.querySelector('.u-marker'));
                 const l = at(row.querySelector('.u-label'));
-                ctx.strokeStyle = u.series[i].stroke(u, i);
-                ctx.lineWidth = 2 * s;
-                ctx.strokeRect(m.x + s, m.y + s, m.w - 2 * s, m.h - 2 * s);
+                const v = pin && row.querySelector('.u-value');
+                if (i > 0) {
+                    const m = at(row.querySelector('.u-marker'));
+                    ctx.strokeStyle = u.series[i].stroke(u, i);
+                    ctx.lineWidth = 2 * s;
+                    ctx.strokeRect(m.x + s, m.y + s, m.w - 2 * s, m.h - 2 * s);
+                }
                 ctx.fillStyle = t.fg;
-                ctx.fillText(u.series[i].label, l.x, l.y + l.h / 2);
+                ctx.font = `600 ${12 * s}px system-ui, sans-serif`;
+                ctx.fillText(u.series[i].label + (v ? ':' : ''), l.x, l.y + l.h / 2);
+                if (v) {
+                    ctx.font = `${11 * s}px system-ui, sans-serif`;
+                    ctx.fillText(v.textContent, at(v).x, l.y + l.h / 2);
+                }
             });
             u.destroy();
         });
@@ -478,12 +765,40 @@
         return node;
     }
     /** After an option changed: recompute, redraw, and optionally rebuild the dialog (when lists depend on it). */
-    function changed(rebuild) {
+    function changed(rebuild, dragging) {
         validate();
+        dragging || track(); // a colour or slider being dragged is one step for Undo, taken when it is let go
         render();
         if (rebuild) {
             showTab();
         }
+    }
+    /** Remember the state before a change so Undo can go back to it. */
+    function track(fresh) {
+        const now = JSON.stringify(opt);
+        if (!fresh && snap && now !== snap) {
+            undo.push(snap);
+            undo.length > 100 && undo.shift();
+        }
+        snap = now;
+        $('b-undo').disabled = !undo.length;
+    }
+    let undoing = false;
+    function undoLast() {
+        if (!undo.length) {
+            return;
+        }
+        const before = opt.files.join('\n');
+        opt = JSON.parse(undo.pop());
+        if (opt.files.join('\n') !== before) {
+            undoing = true;
+            sendFiles(opt.files); // the step added or removed a file: read them again
+            return;
+        }
+        validate();
+        track(true);
+        render();
+        showTab();
     }
     const numOrNull = (s) => (s.trim() === '' || isNaN(Number(s)) ? null : Number(s));
     const check = (label, value, set, rebuild) =>
@@ -494,6 +809,10 @@
         el('input', { type: 'number', step: 'any', value: value ?? '', placeholder: placeholder || 'auto', onchange: (e) => (set(numOrNull(e.target.value)), changed()) });
     const field = (label, input) => el('label', {}, label, input);
     const toggleIn = (list, key, on) => (on ? list.includes(key) || list.push(key) : list.splice(0, list.length, ...list.filter((k) => k !== key)));
+    const select = (value, choices, set, rebuild) =>
+        el('select', { onchange: (e) => (set(e.target.value), changed(rebuild)) }, choices.map(([v, label]) => el('option', { value: v, selected: v === (value || '') }, label)));
+    const colour = (value, set, title) =>
+        el('input', { type: 'color', value, title, oninput: (e) => (set(e.target.value), changed(false, true)), onchange: () => track() });
     const setStyle = (key, name, value) => {
         opt.style[key] = { ...styleOf(key), [name]: value };
         if (value === '' || value == null || value === false) {
@@ -534,13 +853,19 @@
             ];
         },
         Series() {
-            return opt.y.map((k) =>
-                el('div', { className: 'row' },
-                    el('input', { type: 'color', value: colorOf(k), title: 'Line colour', oninput: (e) => (setStyle(k, 'color', e.target.value), changed()) }),
-                    el('input', { type: 'text', value: styleOf(k).label || '', placeholder: labelOf(k), title: 'Label', onchange: (e) => (setStyle(k, 'label', e.target.value.trim()), changed()) }),
-                    field('width', number(styleOf(k).width, (v) => setStyle(k, 'width', v), '1.5')),
-                    check('show', !styleOf(k).hide, (on) => setStyle(k, 'hide', !on)),
-                    check('points', styleOf(k).points, (on) => setStyle(k, 'points', on))));
+            return [
+                opt.y.map((k) =>
+                    el('div', { className: 'row' },
+                        colour(colorOf(k), (v) => setStyle(k, 'color', v), 'Line colour'),
+                        el('input', { type: 'text', value: styleOf(k).label || '', placeholder: labelOf(k), title: 'Label', onchange: (e) => (setStyle(k, 'label', e.target.value.trim()), changed()) }),
+                        field('width', number(styleOf(k).width, (v) => setStyle(k, 'width', v), '2')),
+                        field('opacity', el('input', {
+                            type: 'range', min: 0.1, max: 1, step: 0.05, value: styleOf(k).alpha ?? 1, title: 'See-through lines show where they overlap',
+                            oninput: (e) => (setStyle(k, 'alpha', Number(e.target.value) >= 1 ? null : Number(e.target.value)), changed(false, true)), onchange: () => track()
+                        })),
+                        field('marker', select(styleOf(k).marker || (styleOf(k).points ? 'circle' : ''), MARKERS, (v) => (setStyle(k, 'points', null), setStyle(k, 'marker', v)))))),
+                el('div', { className: 'hint' }, 'Tick or untick columns in the Data tab. A marker is drawn at every sample.')
+            ];
         },
         Axes() {
             return [
@@ -556,7 +881,7 @@
                 el('h4', {}, 'Look'),
                 el('div', { className: 'row' },
                     field('Digits', number(opt.digits, (v) => (opt.digits = v), '6')),
-                    field('Axis colour', el('input', { type: 'color', value: opt.axisColor || THEMES[theme()].axis, oninput: (e) => ((opt.axisColor = e.target.value), changed()) })),
+                    field('Axis colour', colour(opt.axisColor || THEMES[theme()].axis, (v) => (opt.axisColor = v))),
                     el('button', { onclick: () => ((opt.axisColor = ''), changed(true)) }, 'Default colour'),
                     check('Grid', opt.grid, (on) => (opt.grid = on)))
             ];
@@ -571,12 +896,17 @@
                     layouts.map(([v, label]) => el('option', { value: v, selected: v === opt.layout }, label))),
                 opt.layout === 'single' ? null : [
                     opt.groups.map((g, i) =>
-                        el('div', { className: 'box' }, el('b', {}, 'Group ' + (i + 1) + ' '),
-                            opt.y.map((k) => check(labelOf(k), g.includes(k), (on) => toggleIn(g, k, on))),
-                            el('button', { onclick: () => (opt.groups.splice(i, 1), changed(true)) }, '✕'))),
+                        el('div', { className: 'box' },
+                            el('div', { className: 'row' }, el('b', {}, 'Group ' + (i + 1)),
+                                opt.y.map((k) => check(labelOf(k), g.keys.includes(k), (on) => toggleIn(g.keys, k, on))),
+                                el('button', { title: 'Remove this group', style: 'margin-left:auto', onclick: () => (opt.groups.splice(i, 1), changed(true)) }, '✕')),
+                            el('div', { className: 'row' },
+                                text(g.title, (v) => (g.title = v), 'title'),
+                                text(g.xLabel, (v) => (g.xLabel = v), 'X label'),
+                                text(g.yLabel, (v) => (g.yLabel = v), 'Y label')))),
                     el('div', { className: 'row' },
-                        el('button', { disabled: opt.groups.length >= maxGroups(), onclick: () => (opt.groups.push([]), showTab()) }, 'Add group')),
-                    el('div', { className: 'hint' }, 'Each group is one subplot; a series can be in several groups. Series in no group get a subplot of their own.')
+                        el('button', { disabled: opt.groups.length >= maxGroups(), onclick: () => (opt.groups.push({ keys: [] }), showTab()) }, 'Add group')),
+                    el('div', { className: 'hint' }, 'Each group is one subplot with its own title and axis labels; a series can be in several groups. Series in no group get a subplot of their own. Subplots that do not fit side by side continue on the next row.')
                 ],
                 el('h4', {}, 'Legend and cursor'),
                 el('div', { className: 'row' },
@@ -589,7 +919,23 @@
             ];
         }
     };
+    TABS.Lines = () => [
+        opt.lines.map((l, i) =>
+            el('div', { className: 'row' },
+                select(l.axis, [['x', 'Vertical, X ='], ['y', 'Horizontal, Y =']], (v) => ((l.axis = v), delete l.legend), true),
+                number(l.value, (v) => (l.value = v), 'value'),
+                text(l.label, (v) => (l.label = v), 'label (optional)'),
+                colour(l.color || THEMES[theme()].mark, (v) => (l.color = v), 'Line colour'),
+                check('values', l.values, (on) => (l.values = on)),
+                l.axis === 'x' ? check('in legend', l.legend, (on) => (opt.lines.forEach((o) => delete o.legend), on && (l.legend = true)), true) : null,
+                el('button', { title: 'Remove this line', onclick: () => (opt.lines.splice(i, 1), changed(true)) }, '✕'))),
+        el('div', { className: 'row' }, el('button', { onclick: () => (opt.lines.push({ axis: 'x', value: null, values: true }), showTab()) }, 'Add line')),
+        el('div', { className: 'hint' }, '"values" writes the number where the line meets each series: the Y value beside a vertical line, the X value above a horizontal one (worked out between the two nearest samples). ' +
+            '"in legend" makes the legend show the values at that X whenever the cursor is off the plot, and in saved images. ' +
+            'Mark in the toolbar adds a vertical line with a click on the plot; a click on the line removes it.')
+    ];
     function showTab() {
+        $('b-undo').disabled = !undo.length;
         $('tabs').replaceChildren(...Object.keys(TABS).map((name) =>
             el('button', { className: name === tab ? 'on' : '', onclick: () => ((tab = name), showTab()) }, name)));
         $('dialog-body').replaceChildren(...TABS[tab]().flat(3).filter(Boolean));
@@ -616,6 +962,13 @@
         view = null;
         sendFiles([]);
     };
+    $('b-undo').onclick = undoLast;
+    $('b-mark').onclick = () => {
+        marking = !marking;
+        $('b-mark').classList.toggle('on', marking);
+        document.body.classList.toggle('marking', marking);
+        status(marking ? 'Click on the plot to mark an X value; click a mark to remove it.' : '');
+    };
     $('b-theme').onclick = () => {
         themeSetting = theme() === 'light' ? 'dark' : 'light';
         render();
@@ -632,7 +985,10 @@
             vscode.postMessage({ type: 'error', text: 'Could not copy the image: ' + err.message });
         }
     };
-    $('b-refresh').onclick = () => sendFiles(opt ? opt.files : []);
+    $('b-refresh').onclick = () => {
+        view = null; // also back to the full range after zooming
+        sendFiles(opt ? opt.files : []);
+    };
     $('b-live').onclick = () => {
         live = !live;
         $('b-live').classList.toggle('on', live);
@@ -647,8 +1003,11 @@
             sendFiles((saved && saved.files) || []);
         } else if (m.type === 'data') {
             files = m.files.map((f) => ({ ...f, table: parseTable(f.text) }));
+            const first = !opt;
             opt = opt || (saved ? JSON.parse(JSON.stringify(saved)) : null) || defaults();
             validate();
+            track(first || undoing);
+            undoing = false;
             $('rows').textContent = main().rows + ' rows';
             render();
             if (!$('dialog').hidden) {
@@ -663,6 +1022,6 @@
             status(m.text);
         }
     });
-    window.dataPlotter = { get opt() { return opt; }, get charts() { return charts; }, exportCanvas, parseTable, fmt }; // for tests
+    window.dataPlotter = { get opt() { return opt; }, get charts() { return charts; }, exportCanvas, parseTable, fmt, valueAt, crossings, get undo() { return undo; }, get view() { return view; } }; // for tests
     vscode.postMessage({ type: 'ready' });
 })();

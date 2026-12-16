@@ -37,10 +37,10 @@ Open a CSV file as a plot in VS Code. Small on purpose: plain JavaScript, no bui
 | **Refresh** | Reads the file again and returns to the full range |
 | **Save ▸ Copy image** | The plot as an image on the clipboard |
 | **Save ▸ Load preset…** | Applies a saved preset to this plot; the bin beside a preset deletes it |
-| **Save ▸ Save as preset…** | Keeps the current options under a name, for other files |
+| **Save ▸ Save as preset…** | Keeps the current options under a name, for other files. The list shows the presets you have: choose one to replace it, or type a new name |
 | **Save ▸ Save image…** | The plot as a PNG file, with title and legend |
 
-Images are laid out as on screen and saved at twice the pixels, so they stay sharp when enlarged or printed.
+Images are laid out as on screen, with 1, 2, 4 or 6 times its pixels (Options ▸ Layout ▸ Image resolution, 2× unless changed). Higher stays sharp when enlarged or printed and makes a bigger file.
 
 The View button is highlighted while Live or Mark is on. The number of rows is shown on the right.
 
@@ -69,6 +69,7 @@ Changes apply at once and are saved a moment later (see *Saved options*). **Undo
 - **Subplots**: one plot, stacked, side by side, or grid. Subplots that do not fit side by side continue on the next row.
 - **Groups**: each group is one subplot with its own series, title, X / Y labels and X / Y range. A series can be in several groups; series in no group get a subplot of their own.
 - Legend on / off, values under the cursor in the legend, cursor on / off.
+- **Image resolution** for saved and copied images: 1×, 2×, 4× or 6× the size on screen.
 
 ### Lines
 
@@ -87,10 +88,10 @@ Every change to a plot's options (marks included) is written to `.vscode/data-pl
 
 ## Presets
 
-A preset is a named set of options you can apply to any file. Presets are kept by VS Code itself, so they are available in every folder.
+A preset is a named set of options you can apply to any file. Presets are kept in one file in your home folder, `~/.data-plotter/presets.json` (on Windows `C:\Users\<you>\.data-plotter\presets.json`), so they are available in every folder and can be backed up or copied to another computer.
 
 - Columns are remembered by position: what you set for the 2nd column applies to the 2nd column of the next file, whatever it is called. That includes a label you typed.
-- Columns the preset does not cover are plotted with default style; columns the file does not have are skipped.
+- Columns the preset does not cover are plotted with default style; columns the file does not have are skipped. If you had ticked the X column as a Y column too, it stays ticked.
 - Columns added from other files and computed columns are not part of a preset.
 - A preset named **Default** (made with **Save as default** in Options) is what files without saved options start from. Delete it from the **Load preset…** list to go back to the automatic plot.
 - Loading a preset replaces the plot's options and can be undone with `Ctrl+Z`.

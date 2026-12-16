@@ -189,7 +189,8 @@
             title: '', xLabel: '', yLabel: '', digits: null, axisColor: '', grid: true,
             xMin: null, xMax: null, yMin: null, yMax: null, xLog: false, yLog: false,
             layout: 'single', groups: [], lines: [],
-            legend: true, liveLegend: true, cursor: true
+            legend: true, liveLegend: true, cursor: true,
+            imageScale: 2
         };
     }
     /** Drop choices that no longer exist in the data (renamed columns, removed files). */
@@ -695,13 +696,13 @@
     // ---------------------------------------------------------------- PNG
 
     /**
-     * The plot as a canvas, with title and legend: laid out as on screen, at twice the screen's size in pixels
-     * so it stays sharp when enlarged or printed.
+     * The plot as a canvas, with title and legend: laid out as on screen, with 1, 2, 4 or 6 times its pixels
+     * (Options, Layout) so it stays sharp when enlarged or printed.
      */
     async function exportCanvas() {
         const t = THEMES[theme()];
         const s = window.devicePixelRatio || 1;
-        const K = Math.max(1, 2 / s); // a high-density display already draws at 2 or more
+        const K = (opt.imageScale || 2) / s; // drawn at this scale, the canvases come out at imageScale × the size on screen
         const W = Math.round($('plots').clientWidth * K);
         const H = Math.round(($('plots').clientHeight + $('title').offsetHeight) * K);
         const stage = document.createElement('div');
@@ -838,7 +839,8 @@
         const { cols, ...o } = JSON.parse(JSON.stringify(p));
         const at = (list) => list.map((i) => names[i]).filter((k) => k !== undefined);
         o.x = p.x === ROW ? ROW : names[p.x] ?? defaults().x;
-        o.y = [...at(p.y), ...names.slice(cols)].filter((k, i, all) => all.indexOf(k) === i && (k !== o.x || names.length === 1));
+        // what the preset ticked (X itself included, if it was), then the columns it does not know, minus X
+        o.y = [...at(p.y), ...names.slice(cols).filter((k) => k !== o.x)].filter((k, i, all) => all.indexOf(k) === i);
         if (!o.y.length) {
             o.y = defaults().y;
         }
@@ -1007,6 +1009,10 @@
                     check('Show legend', opt.legend, (on) => (opt.legend = on)),
                     check('Values under the cursor in the legend', opt.liveLegend, (on) => (opt.liveLegend = on)),
                     check('Show cursor', opt.cursor, (on) => (opt.cursor = on))),
+                el('h4', {}, 'Saved and copied images'),
+                el('div', { className: 'row' },
+                    field('Image resolution', select(String(opt.imageScale || 2), [['1', '1×'], ['2', '2×'], ['4', '4×'], ['6', '6×']], (v) => (opt.imageScale = Number(v))))),
+                el('div', { className: 'hint' }, 'Times the size on screen, in pixels. Higher stays sharp when the image is enlarged or printed, and makes a bigger file.')
             ];
         }
     };

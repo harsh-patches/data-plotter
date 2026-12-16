@@ -2,18 +2,17 @@
 // parsing, plotting and the Options dialog all live in media/plot.js.
 const vscode = require('vscode');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const VIEW = 'dataPlotter.plot';
 const SAVE_FILE = path.join('.vscode', 'data-plotter.json');
 const panels = new Set();
-let state; // VS Code's storage for this extension, shared by every folder
 
 const theme = () => vscode.workspace.getConfiguration('dataPlotter').get('theme', 'light');
 
 function activate(context) {
     const media = vscode.Uri.file(path.join(context.extensionPath, 'media'));
-    state = context.globalState;
     context.subscriptions.push(
         vscode.commands.registerCommand('dataPlotter.plot', (uri) => {
             const target = uri instanceof vscode.Uri ? uri : vscode.window.activeTextEditor?.document.uri;
@@ -74,31 +73,54 @@ function readSaved(file) {
     }
 }
 
-/** Presets live in VS Code's own storage, so they are available in every folder. */
-const getPresets = () => state.get('presets', {});
+/** Presets live in one plain file in the user's home folder: the same for every workspace, and readable by other tools. */
+const PRESETS = path.join(os.homedir(), '.data-plotter', 'presets.json');
+function getPresets() {
+    try {
+        return JSON.parse(fs.readFileSync(PRESETS, 'utf8'));
+    } catch {
+        return {};
+    }
+}
 async function setPresets(all) {
-    await state.update('presets', all);
+    await fs.promises.mkdir(path.dirname(PRESETS), { recursive: true });
+    await fs.promises.writeFile(PRESETS, JSON.stringify(all, null, 2));
     panels.forEach((p) => p.webview.postMessage({ type: 'presets', presets: all }));
 }
-/** A list of the presets to choose from; the bin on each row deletes it. Resolves to the chosen name. */
-function pickPreset() {
+/**
+ * The list of presets. To load: choose one, or delete one with its bin. To save: choose one to replace it,
+ * or type a new name. Resolves to the name, or undefined when closed.
+ */
+function pickPreset(saving) {
     return new Promise((resolve) => {
         const pick = vscode.window.createQuickPick();
         const bin = { iconPath: new vscode.ThemeIcon('trash'), tooltip: 'Delete this preset' };
         const fill = () => {
             const names = Object.keys(getPresets()).sort((a, b) => a.localeCompare(b));
-            pick.items = names.map((label) => ({ label, description: label === 'Default' ? 'new files start from this' : '', buttons: [bin] }));
-            pick.placeholder = names.length ? 'Choose a preset to apply to this plot' : 'No presets yet: use Save ▸ Save as preset…';
+            const typed = pick.value.trim();
+            pick.items = [
+                ...(saving && typed && !names.includes(typed) ? [{ label: typed, description: 'new preset' }] : []),
+                ...names.map((label) => ({
+                    label,
+                    description: saving ? 'replace' : label === 'Default' ? 'new files start from this' : '',
+                    buttons: saving ? [] : [bin]
+                }))
+            ];
+            pick.placeholder = saving
+                ? 'Type a name for a new preset' + (names.length ? ', or choose one to replace' : '')
+                : names.length ? 'Choose a preset to apply to this plot' : 'No presets yet: use Save ▸ Save as preset…';
         };
+        pick.title = saving ? 'Save as preset' : 'Load preset';
         fill();
         let chosen;
+        saving && pick.onDidChangeValue(fill);
         pick.onDidTriggerItemButton(async (e) => {
             const { [e.item.label]: _gone, ...rest } = getPresets();
             await setPresets(rest);
             fill();
         });
         pick.onDidAccept(() => {
-            chosen = pick.selectedItems[0] && pick.selectedItems[0].label;
+            chosen = (pick.selectedItems[0] && pick.selectedItems[0].label) || (saving && pick.value.trim()) || undefined;
             pick.hide();
         });
         pick.onDidHide(() => {
@@ -196,11 +218,7 @@ function openPlot(uri, media, existingPanel) {
                 break;
             }
             case 'presetSave': {
-                const name = m.name || (await vscode.window.showInputBox({
-                    title: 'Save as preset',
-                    prompt: 'Name of the preset. An existing preset with this name is replaced.',
-                    validateInput: (v) => (v.trim() ? null : 'Type a name')
-                }));
+                const name = m.name || (await pickPreset(true));
                 if (name && name.trim()) {
                     await setPresets({ ...getPresets(), [name.trim()]: m.preset });
                     view.postMessage({ type: 'status', text: name.trim() === 'Default' ? 'New files now start from these options' : 'Saved preset "' + name.trim() + '"' });

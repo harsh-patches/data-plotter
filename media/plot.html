@@ -22,11 +22,12 @@
   </span>
   <button id="b-refresh" title="Read the file again and return to the full range"><i class="codicon codicon-refresh"></i> Refresh</button>
   <span class="menu">
-    <button id="b-out" title="Copy or save the plot, save the options"><i class="codicon codicon-save"></i> Save <i class="codicon codicon-chevron-down"></i></button>
+    <button id="b-out" title="Copy or save the image, presets"><i class="codicon codicon-save"></i> Save <i class="codicon codicon-chevron-down"></i></button>
     <div class="menu-list" hidden>
-      <button id="b-copy" title="Copy the plot as an image"><i class="codicon codicon-clippy"></i> Copy to clipboard</button>
-      <button id="b-png" title="Save the plot as a PNG image"><i class="codicon codicon-device-camera"></i> Save as PNG</button>
-      <button id="b-save" title="Remember these options for files with this name"><i class="codicon codicon-save-all"></i> Save to workspace</button>
+      <button id="b-copy" title="Copy the plot to the clipboard as an image"><i class="codicon codicon-clippy"></i> Copy image</button>
+      <button id="b-preset-load" title="Apply a saved preset to this plot"><i class="codicon codicon-folder-opened"></i> Load preset…</button>
+      <button id="b-preset-save" title="Keep these options under a name, to reuse on other files"><i class="codicon codicon-save-as"></i> Save as preset…</button>
+      <button id="b-png" title="Save the plot as a PNG image file"><i class="codicon codicon-device-camera"></i> Save image…</button>
     </div>
   </span>
   <span id="status"></span>
@@ -38,7 +39,7 @@
   <div id="dialog-box">
     <div id="dialog-head"><b>Options</b><span id="tabs"></span><button id="b-close" title="Close"><i class="codicon codicon-close"></i></button></div>
     <div id="dialog-body"></div>
-    <div id="dialog-foot"><button id="b-reset" title="Back to the automatic plot of this file">Reset to defaults</button><span id="dialog-error"></span><button id="b-undo" title="Take back the last change (Ctrl+Z; Ctrl+Y to redo)">Undo</button><button id="b-done" title="Keep these changes and close">Save</button></div>
+    <div id="dialog-foot"><button id="b-reset" title="Back to the preset this file uses, or to your default">Reset to defaults</button><button id="b-default" title="New files will start from the options as they are now">Save as default</button><span id="dialog-error"></span><button id="b-undo" title="Take back the last change (Ctrl+Z; Ctrl+Y to redo)">Undo</button><button id="b-done" title="Changes are saved as you make them">Save</button></div>
   </div>
 </div>
 <script src="{{BASE}}/uPlot.iife.min.js"></script>

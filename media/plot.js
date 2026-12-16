@@ -22,6 +22,8 @@
     let markDown = null; // where the mouse went down, to tell a click from a zoom drag
     let marking = false; // "Mark" in the toolbar: a click on the plot pins a vertical line there
     let tab = 'Data';
+    let presets = {}; // named sets of options kept by VS Code for every folder; 'Default' is what new files start from
+    let lastSaved = ''; // opt as last written to the workspace
     let undo = []; // earlier states of opt, as JSON
     let redo = []; // states taken back with Undo
     let snap = ''; // opt as it was after the last change
@@ -187,8 +189,7 @@
             title: '', xLabel: '', yLabel: '', digits: null, axisColor: '', grid: true,
             xMin: null, xMax: null, yMin: null, yMax: null, xLog: false, yLog: false,
             layout: 'single', groups: [], lines: [],
-            legend: true, liveLegend: true, cursor: true,
-            pngW: null, pngH: null
+            legend: true, liveLegend: true, cursor: true
         };
     }
     /** Drop choices that no longer exist in the data (renamed columns, removed files). */
@@ -343,7 +344,7 @@
             }, '✕'));
         };
         const t = THEMES[theme()];
-        const s = uPlot.pxRatio;
+        const s = uPlot.pxRatio * (u.K || 1);
         const { ctx, bbox: b } = u;
         const [xs] = u.data;
         const right = b.left + b.width;
@@ -474,9 +475,11 @@
         };
     }
 
+    const SNAP = 0.25; // line points snap to quarter pixels: smooth curves, and samples closer than that are still merged
     const MARKERS = [['', 'none'], ['circle', '● circle'], ['square', '■ square'], ['triangle', '▲ triangle'], ['diamond', '◆ diamond'], ['cross', '✕ cross'], ['plus', '+ plus']];
 
-    function makeChart(host, panel, width, height, still) {
+    /** K scales everything drawn (fonts, line widths, spacing): 1 on screen, larger for a saved image. */
+    function makeChart(host, panel, width, height, still, K = 1) {
         const t = THEMES[theme()];
         const byFile = new Map();
         panel.keys.forEach((k) => {
@@ -492,8 +495,9 @@
         const d = digits();
         const value = (u, v) => fmt(v, d);
         const axis = (label) => ({
-            label, stroke: axisColor, values: tickValues, font: '12px system-ui, sans-serif', labelFont: '600 12px system-ui, sans-serif',
-            grid: { show: opt.grid, stroke: t.grid, width: 1 }, ticks: { stroke: axisColor, width: 1 }
+            label, stroke: axisColor, values: tickValues, font: `${12 * K}px system-ui, sans-serif`, labelFont: `600 ${12 * K}px system-ui, sans-serif`,
+            size: 50 * K, labelSize: 30 * K, gap: 5 * K,
+            grid: { show: opt.grid, stroke: t.grid, width: K }, ticks: { stroke: axisColor, width: K, size: 10 * K }
         });
         const yRange = (u, min, max) => {
             const auto = min == null ? [0, 1] : opt.yLog ? uPlot.rangeLog(min, max, 10, true) : uPlot.rangeNum(min, max, 0.1, true);
@@ -516,19 +520,19 @@
                     ...ordered.map((s, i) => {
                         const st = styleOf(s.key);
                         const stroke = rgba(colors[i], st.alpha);
-                        const lw = st.width || 2;
+                        const lw = (st.width || 2) * K;
                         const marker = st.marker || (st.points ? 'circle' : '');
-                        const size = Math.max(lw * 3, 6);
+                        const size = Math.max(lw * 3, 6 * K);
                         return {
-                            label: labelOf(s.key), stroke, width: lw, value, spanGaps: tables.length > 1,
+                            label: labelOf(s.key), stroke, width: lw, pxAlign: SNAP, value, spanGaps: tables.length > 1,
                             points: {
-                                show: !!marker, size, width: Math.max(lw * 0.6, 1), stroke, fill: stroke,
+                                show: !!marker, size, width: Math.max(lw * 0.6, K), stroke, fill: stroke,
                                 ...(marker && marker !== 'circle' ? { paths: markerPaths(marker, size) } : {})
                             }
                         };
                     })
                 ],
-                axes: [axis(panel.xLabel || opt.xLabel || xName()), { ...axis(yName), size: (self, vals) => (vals ? Math.max(...vals.map((v) => v.length), 3) * 7.5 + 30 : 50) }],
+                axes: [{ ...axis(panel.xLabel || opt.xLabel || xName()), space: 50 * K }, { ...axis(yName), size: (self, vals) => (vals ? Math.max(...vals.map((v) => v.length), 3) * 7.5 + 30 : 50) * K, space: 30 * K }],
                 scales: { x: { time: false, distr: opt.xLog ? 3 : 1 }, y: { distr: opt.yLog ? 3 : 1, range: yRange } },
                 legend: { show: opt.legend, live: values },
                 cursor: {
@@ -568,6 +572,7 @@
             host
         );
         u.panel = panel;
+        u.K = K;
         u.colors = [null, ...colors];
         u.span = tables.length > 1;
         u.still = still;
@@ -595,23 +600,24 @@
 
     const MIN_W = 240; // narrower than this and side-by-side subplots wrap onto the next row
     const MIN_H = 110;
-    const gridCols = (list) => Math.max(1, Math.min(list.want, Math.floor(list.host.clientWidth / MIN_W)));
+    const gridCols = (list) => Math.max(1, Math.min(list.want, Math.floor(list.host.clientWidth / (MIN_W * list.K))));
 
     /** Build every subplot into `host` and size them so plots, titles and legends fit it exactly. */
-    async function draw(host, still) {
+    async function draw(host, still, K = 1) {
         host.textContent = '';
         const list = panels();
         const made = [];
         made.host = host;
+        made.K = K;
         made.want = opt.layout === 'horizontal' ? list.length : opt.layout === 'grid' ? Math.ceil(Math.sqrt(list.length)) : 1;
         const cols = gridCols(made);
         const w = Math.max(Math.floor(host.clientWidth / cols), 120);
-        const h = Math.max(Math.floor(host.clientHeight / Math.ceil(list.length / cols)) - 40, MIN_H);
+        const h = Math.max(Math.floor(host.clientHeight / Math.ceil(list.length / cols)) - 40 * K, MIN_H * K);
         list.forEach((panel) => {
             const cell = document.createElement('div');
             cell.className = 'cell';
             host.appendChild(cell);
-            made.push(makeChart(cell, panel, w, h, still));
+            made.push(makeChart(cell, panel, w, h, still, K));
         });
         applyView(made);
         await fit(made);
@@ -637,7 +643,7 @@
             for (let r = 0; r < rows; r++) {
                 chrome += Math.max(...list.slice(r * cols, (r + 1) * cols).map((u) => u.root.offsetHeight - u.height + 4));
             }
-            const h = Math.max(Math.floor((host.clientHeight - chrome) / rows), MIN_H);
+            const h = Math.max(Math.floor((host.clientHeight - chrome) / rows), MIN_H * list.K);
             list.forEach((u) => u.height !== h && u.setSize({ width: u.width, height: h }));
             const scroll = rows * h + chrome > host.clientHeight + 1;
             if (host.classList.contains('scroll') === scroll) {
@@ -688,20 +694,24 @@
 
     // ---------------------------------------------------------------- PNG
 
-    /** The plot as a canvas, at the PNG size from Options (or as on screen), with title and legend. */
+    /**
+     * The plot as a canvas, with title and legend: laid out as on screen, at twice the screen's size in pixels
+     * so it stays sharp when enlarged or printed.
+     */
     async function exportCanvas() {
         const t = THEMES[theme()];
-        const W = opt.pngW || $('plots').clientWidth;
-        const H = opt.pngH || $('plots').clientHeight + $('title').offsetHeight;
+        const s = window.devicePixelRatio || 1;
+        const K = Math.max(1, 2 / s); // a high-density display already draws at 2 or more
+        const W = Math.round($('plots').clientWidth * K);
+        const H = Math.round(($('plots').clientHeight + $('title').offsetHeight) * K);
         const stage = document.createElement('div');
-        stage.style.cssText = `position:fixed;left:-100000px;top:0;width:${W}px;height:${H}px;display:flex;flex-direction:column;background:${t.bg}`;
-        stage.innerHTML = '<div style="text-align:center;font-weight:600;font-size:15px"></div><div style="flex:1 1 auto;min-height:0"></div>';
+        stage.style.cssText = `position:fixed;left:-100000px;top:0;width:${W}px;height:${H}px;display:flex;flex-direction:column;background:${t.bg};--k:${K}`;
+        stage.innerHTML = `<div style="text-align:center;font-weight:600;font-size:${15 * K}px"></div><div style="flex:1 1 auto;min-height:0"></div>`;
         stage.firstChild.textContent = opt.title;
         document.body.appendChild(stage);
-        const made = await draw(stage.lastChild, true);
+        const made = await draw(stage.lastChild, true, K);
         const pin = pinned();
         await new Promise((r) => setTimeout(r, 80)); // let uPlot paint
-        const s = window.devicePixelRatio || 1;
         const canvas = document.createElement('canvas');
         canvas.width = W * s;
         canvas.height = H * s;
@@ -717,12 +727,11 @@
         ctx.textBaseline = 'middle';
         if (opt.title) {
             const r = at(stage.firstChild);
-            ctx.font = `600 ${15 * s}px system-ui, sans-serif`;
+            ctx.font = `600 ${15 * s * K}px system-ui, sans-serif`;
             ctx.textAlign = 'center';
             ctx.fillText(opt.title, r.x + r.w / 2, r.y + r.h / 2);
         }
         ctx.textAlign = 'left';
-        ctx.font = `600 ${12 * s}px system-ui, sans-serif`;
         made.forEach((u) => {
             const r = at(u.ctx.canvas);
             ctx.drawImage(u.ctx.canvas, r.x, r.y, r.w, r.h);
@@ -730,7 +739,7 @@
             if (head) {
                 const h = at(head);
                 ctx.textAlign = 'center';
-                ctx.font = `600 ${13 * s}px system-ui, sans-serif`;
+                ctx.font = `600 ${13 * s * K}px system-ui, sans-serif`;
                 ctx.fillStyle = t.fg;
                 ctx.fillText(head.textContent, h.x + h.w / 2, h.y + h.h / 2);
                 ctx.textAlign = 'left';
@@ -747,19 +756,19 @@
                 if (i > 0) {
                     const m = at(row.querySelector('.u-marker'));
                     ctx.strokeStyle = u.series[i].stroke(u, i);
-                    ctx.lineWidth = 2 * s;
-                    ctx.strokeRect(m.x + s, m.y + s, m.w - 2 * s, m.h - 2 * s);
+                    ctx.lineWidth = 2 * s * K;
+                    ctx.strokeRect(m.x + s * K, m.y + s * K, m.w - 2 * s * K, m.h - 2 * s * K);
                 }
                 ctx.fillStyle = t.fg;
-                ctx.font = `600 ${12 * s}px system-ui, sans-serif`;
+                ctx.font = `600 ${12 * s * K}px system-ui, sans-serif`;
                 ctx.fillText(u.series[i].label + (v ? ':' : ''), l.x, l.y + l.h / 2);
                 if (v) {
-                    ctx.font = `${11 * s}px system-ui, sans-serif`;
+                    ctx.font = `${11 * s * K}px system-ui, sans-serif`;
                     ctx.fillText(v.textContent, at(v).x, l.y + l.h / 2);
                 }
             });
-            u.destroy();
         });
+        made.forEach((u) => u.destroy()); // only now: removing one plot early would shift the ones after it
         stage.remove();
         return canvas;
     }
@@ -794,7 +803,66 @@
         }
         snap = now;
         $('b-undo').disabled = !undo.length;
+        persist();
     }
+    /** Every change is written to the workspace a moment later, so nothing is lost when a tab closes or is replaced. */
+    let saveTimer;
+    function persist() {
+        clearTimeout(saveTimer);
+        if (snap !== lastSaved) {
+            saveTimer = setTimeout(() => {
+                lastSaved = snap;
+                vscode.postMessage({ type: 'save', options: JSON.parse(snap) });
+            }, 400);
+        }
+    }
+
+    // ---------------------------------------------------------------- presets
+    // A preset is a set of options with columns remembered by position (1st, 2nd, …), so it fits files whose
+    // columns have other names. Columns from other files and computed columns are not part of a preset.
+
+    function toPreset() {
+        const names = main().names;
+        const pos = (k) => names.indexOf(k);
+        const { files: _f, computed: _c, preset: _p, ...p } = JSON.parse(snap);
+        p.cols = names.length;
+        p.x = opt.x === ROW ? ROW : pos(opt.x);
+        p.y = opt.y.map(pos).filter((i) => i >= 0);
+        p.style = Object.fromEntries(Object.entries(opt.style).filter(([k]) => pos(k) >= 0).map(([k, st]) => [pos(k), st]));
+        p.groups = opt.groups.map((g) => ({ ...g, keys: g.keys.map(pos).filter((i) => i >= 0) }));
+        return p;
+    }
+    /** Options for the current file from a preset. Columns the preset does not know are plotted with default style. */
+    function fromPreset(p, name) {
+        const names = main().names;
+        const { cols, ...o } = JSON.parse(JSON.stringify(p));
+        const at = (list) => list.map((i) => names[i]).filter((k) => k !== undefined);
+        o.x = p.x === ROW ? ROW : names[p.x] ?? defaults().x;
+        o.y = [...at(p.y), ...names.slice(cols)].filter((k, i, all) => all.indexOf(k) === i && (k !== o.x || names.length === 1));
+        if (!o.y.length) {
+            o.y = defaults().y;
+        }
+        o.style = Object.fromEntries(Object.entries(p.style || {}).filter(([i]) => names[i] !== undefined).map(([i, st]) => [names[i], st]));
+        o.groups = (p.groups || []).map((g) => ({ ...g, keys: at(g.keys) }));
+        o.preset = name;
+        return o;
+    }
+    /** What Reset goes back to, and what a file without saved options starts from. */
+    function baseOptions(name) {
+        const use = presets[name] ? name : 'Default';
+        return presets[use] ? fromPreset(presets[use], use) : defaults();
+    }
+    function applyPreset(name) {
+        if (!presets[name]) {
+            return;
+        }
+        const keep = { files: opt.files, computed: opt.computed };
+        opt = Object.assign(fromPreset(presets[name], name), keep);
+        view = null;
+        changed(!$('dialog').hidden);
+        status('Preset "' + name + '" applied');
+    }
+
     let undoing = false;
     function undoLast(again) {
         const [from, to] = again === true ? [redo, undo] : [undo, redo];
@@ -939,9 +1007,6 @@
                     check('Show legend', opt.legend, (on) => (opt.legend = on)),
                     check('Values under the cursor in the legend', opt.liveLegend, (on) => (opt.liveLegend = on)),
                     check('Show cursor', opt.cursor, (on) => (opt.cursor = on))),
-                el('h4', {}, 'PNG size'),
-                el('div', { className: 'row' }, field('Width', number(opt.pngW, (v) => (opt.pngW = v), 'screen')), field('Height', number(opt.pngH, (v) => (opt.pngH = v), 'screen')), 'pixels'),
-                el('div', { className: 'hint' }, 'Used by Save as PNG and Copy to clipboard. Empty = the size on screen.')
             ];
         }
     };
@@ -985,10 +1050,13 @@
         }
     });
     $('b-reset').onclick = () => {
-        opt = defaults();
+        opt = baseOptions(opt.preset); // the preset this file uses, else your default, else the automatic plot
         view = null;
         sendFiles([]);
     };
+    $('b-default').onclick = () => vscode.postMessage({ type: 'presetSave', name: 'Default', preset: toPreset() });
+    $('b-preset-save').onclick = () => vscode.postMessage({ type: 'presetSave', preset: toPreset() });
+    $('b-preset-load').onclick = () => vscode.postMessage({ type: 'presetLoad' });
     $('b-undo').onclick = $('b-undo2').onclick = () => undoLast();
     $('b-mark').onclick = () => {
         marking = !marking;
@@ -1024,7 +1092,6 @@
         render();
         vscode.postMessage({ type: 'theme', theme: themeSetting }); // stored for all plots
     };
-    $('b-save').onclick = () => vscode.postMessage({ type: 'save', options: opt });
     $('b-png').onclick = async () => vscode.postMessage({ type: 'png', data: (await exportCanvas()).toDataURL('image/png') });
     $('b-copy').onclick = async () => {
         try {
@@ -1051,12 +1118,16 @@
         if (m.type === 'init') {
             themeSetting = m.theme;
             saved = m.saved;
+            presets = m.presets || {};
             sendFiles((saved && saved.files) || []);
         } else if (m.type === 'data') {
             files = m.files.map((f) => ({ ...f, table: parseTable(f.text) }));
             const first = !opt;
-            opt = opt || (saved ? JSON.parse(JSON.stringify(saved)) : null) || defaults();
+            opt = opt || (saved ? JSON.parse(JSON.stringify(saved)) : null) || baseOptions();
             validate();
+            if (first) {
+                lastSaved = JSON.stringify(opt); // opening a file writes nothing
+            }
             track(first || undoing);
             undoing = false;
             $('rows').textContent = main().rows + ' rows';
@@ -1069,10 +1140,14 @@
         } else if (m.type === 'theme') {
             themeSetting = m.theme;
             render();
+        } else if (m.type === 'presets') {
+            presets = m.presets || {};
+        } else if (m.type === 'preset') {
+            applyPreset(m.name);
         } else if (m.type === 'status') {
             status(m.text);
         }
     });
-    window.dataPlotter = { get opt() { return opt; }, get charts() { return charts; }, exportCanvas, parseTable, fmt, valueAt, crossings, get undo() { return undo; }, get redo() { return redo; }, get view() { return view; } }; // for tests
+    window.dataPlotter = { get opt() { return opt; }, get charts() { return charts; }, exportCanvas, parseTable, fmt, toPreset, get presets() { return presets; }, valueAt, crossings, get undo() { return undo; }, get redo() { return redo; }, get view() { return view; } }; // for tests
     vscode.postMessage({ type: 'ready' });
 })();

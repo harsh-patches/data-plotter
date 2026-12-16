@@ -23,7 +23,9 @@ button .codicon { vertical-align: text-bottom; }
 .sheet { position: absolute; inset: 0; overflow: hidden; }
 .sheet.scroll { overflow-y: auto; }
 .cell { display: inline-block; vertical-align: top; }
-.u-title { font-size: 13px; font-weight: 600; padding: 2px 0; }
+.u-title { font-size: calc(13px * var(--k, 1)); font-weight: 600; padding: calc(2px * var(--k, 1)) 0; }
+/* the band drawn while dragging to zoom: the built-in one is invisible on a dark background */
+body.dark .u-select { background: rgba(255, 255, 255, 0.14); border-left: 1px solid rgba(255, 255, 255, 0.55); border-right: 1px solid rgba(255, 255, 255, 0.55); }
 body.marking .u-over { cursor: crosshair; }
 /* the little x that removes a line: appears while the mouse is over the plot, never in saved images */
 .line-x { position: absolute; width: 15px; height: 15px; margin: -7px 0 0 -7px; padding: 0; border-radius: 50%; font-size: 10px; line-height: 13px; text-align: center; opacity: 0; cursor: pointer; }
@@ -33,14 +35,14 @@ button:disabled { opacity: 0.45; cursor: default; border-color: var(--line); }
 .uplot { color: var(--fg); }
 
 /* Legend: fixed-size cells in a grid, so values changing under the cursor never move anything. */
-.u-legend.u-inline { display: block; width: 100%; box-sizing: border-box; font-size: 12px; }
+.u-legend.u-inline { display: block; width: 100%; box-sizing: border-box; font-size: calc(12px * var(--k, 1)); }
 .u-legend.u-inline tbody { display: grid; justify-content: center;
     grid-template-columns: repeat(auto-fill, minmax(min(var(--cell, 28ch), 100%), var(--cell, 28ch))); }
 .u-legend.u-inline tr.u-series { display: flex; align-items: center; margin: 0; min-width: 0; overflow: hidden; white-space: nowrap; }
 .u-legend.u-inline tr.u-series > th { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; }
 .u-legend.u-inline tr.u-series > th .u-label { overflow: hidden; text-overflow: ellipsis; }
 .u-legend.u-inline tr.u-series > .u-value { flex: 0 0 auto; width: var(--val, 13ch); margin-left: 4px; padding: 0;
-    overflow: hidden; text-align: left; font-variant-numeric: tabular-nums; font-size: 11px; }
+    overflow: hidden; text-align: left; font-variant-numeric: tabular-nums; font-size: calc(11px * var(--k, 1)); }
 
 #dialog { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); display: flex; align-items: flex-start; justify-content: center; z-index: 10; }
 #dialog[hidden] { display: none; }

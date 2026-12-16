@@ -35,15 +35,18 @@ Open a CSV file as a plot in VS Code. Small on purpose: plain JavaScript, no bui
 | **View ▸ Theme** | Light / dark for every plot; remembered in the setting `dataPlotter.theme` (`light`, `dark`, or `auto` to follow VS Code) |
 | **View ▸ Undo** | Takes back the last change |
 | **Refresh** | Reads the file again and returns to the full range |
-| **Save ▸ Copy to clipboard** | The plot as an image on the clipboard |
-| **Save ▸ Save as PNG** | The plot as a PNG file, with title and legend |
-| **Save ▸ Save to workspace** | Remembers the options for this file in `.vscode/data-plotter.json` |
+| **Save ▸ Copy image** | The plot as an image on the clipboard |
+| **Save ▸ Load preset…** | Applies a saved preset to this plot; the bin beside a preset deletes it |
+| **Save ▸ Save as preset…** | Keeps the current options under a name, for other files |
+| **Save ▸ Save image…** | The plot as a PNG file, with title and legend |
+
+Images are laid out as on screen and saved at twice the pixels, so they stay sharp when enlarged or printed.
 
 The View button is highlighted while Live or Mark is on. The number of rows is shown on the right.
 
 ## Options
 
-Changes apply at once. **Undo** takes back the last change, **Save** keeps the changes and closes, **Reset to defaults** returns to the automatic plot.
+Changes apply at once and are saved a moment later (see *Saved options*). **Undo** takes back the last change, **Save** and ✕ both close the dialog, **Reset to defaults** returns to the preset the file uses or to your default, and **Save as default** makes the current options the starting point for new files.
 
 ### Axes
 
@@ -66,7 +69,6 @@ Changes apply at once. **Undo** takes back the last change, **Save** keeps the c
 - **Subplots**: one plot, stacked, side by side, or grid. Subplots that do not fit side by side continue on the next row.
 - **Groups**: each group is one subplot with its own series, title, X / Y labels and X / Y range. A series can be in several groups; series in no group get a subplot of their own.
 - Legend on / off, values under the cursor in the legend, cursor on / off.
-- **PNG size** in pixels for Save as PNG and Copy to clipboard (empty = the size on screen).
 
 ### Lines
 
@@ -81,7 +83,17 @@ For each Y column: colour, label, line width (default 2), opacity, and a marker 
 
 ## Saved options
 
-**Save to workspace** writes `.vscode/data-plotter.json` in the workspace folder, keyed by the file's path inside that folder, so `run.csv` and `sub/run.csv` keep separate options. They are applied the next time that file is plotted. A folder must be open in VS Code.
+Every change to a plot's options (marks included) is written to `.vscode/data-plotter.json` in the workspace folder, keyed by the file's path inside that folder, so `run.csv` and `sub/run.csv` keep separate options. They are applied the next time that file is plotted. Opening a plot writes nothing, and without an open folder nothing is saved.
+
+## Presets
+
+A preset is a named set of options you can apply to any file. Presets are kept by VS Code itself, so they are available in every folder.
+
+- Columns are remembered by position: what you set for the 2nd column applies to the 2nd column of the next file, whatever it is called. That includes a label you typed.
+- Columns the preset does not cover are plotted with default style; columns the file does not have are skipped.
+- Columns added from other files and computed columns are not part of a preset.
+- A preset named **Default** (made with **Save as default** in Options) is what files without saved options start from. Delete it from the **Load preset…** list to go back to the automatic plot.
+- Loading a preset replaces the plot's options and can be undone with `Ctrl+Z`.
 
 ## Develop
 

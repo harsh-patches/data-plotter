@@ -7,11 +7,13 @@ const path = require('path');
 const VIEW = 'dataPlotter.plot';
 const SAVE_FILE = path.join('.vscode', 'data-plotter.json');
 const panels = new Set();
+let state; // VS Code's storage for this extension, shared by every folder
 
 const theme = () => vscode.workspace.getConfiguration('dataPlotter').get('theme', 'light');
 
 function activate(context) {
     const media = vscode.Uri.file(path.join(context.extensionPath, 'media'));
+    state = context.globalState;
     context.subscriptions.push(
         vscode.commands.registerCommand('dataPlotter.plot', (uri) => {
             const target = uri instanceof vscode.Uri ? uri : vscode.window.activeTextEditor?.document.uri;
@@ -25,7 +27,11 @@ function activate(context) {
             VIEW,
             {
                 openCustomDocument: (uri) => ({ uri, dispose() {} }),
-                resolveCustomEditor: (doc, panel) => openPlot(doc.uri, media, panel)
+                resolveCustomEditor: (doc, panel) => {
+                    openPlot(doc.uri, media, panel);
+                    // A single click opens files in a "preview" tab that the next click reuses. Keep this one, so the plot stays open.
+                    setTimeout(() => panel.active && vscode.commands.executeCommand('workbench.action.keepEditor'), 150);
+                }
             },
             { webviewOptions: { retainContextWhenHidden: true } }
         ),
@@ -66,6 +72,41 @@ function readSaved(file) {
     } catch {
         return {};
     }
+}
+
+/** Presets live in VS Code's own storage, so they are available in every folder. */
+const getPresets = () => state.get('presets', {});
+async function setPresets(all) {
+    await state.update('presets', all);
+    panels.forEach((p) => p.webview.postMessage({ type: 'presets', presets: all }));
+}
+/** A list of the presets to choose from; the bin on each row deletes it. Resolves to the chosen name. */
+function pickPreset() {
+    return new Promise((resolve) => {
+        const pick = vscode.window.createQuickPick();
+        const bin = { iconPath: new vscode.ThemeIcon('trash'), tooltip: 'Delete this preset' };
+        const fill = () => {
+            const names = Object.keys(getPresets()).sort((a, b) => a.localeCompare(b));
+            pick.items = names.map((label) => ({ label, description: label === 'Default' ? 'new files start from this' : '', buttons: [bin] }));
+            pick.placeholder = names.length ? 'Choose a preset to apply to this plot' : 'No presets yet: use Save ▸ Save as preset…';
+        };
+        fill();
+        let chosen;
+        pick.onDidTriggerItemButton(async (e) => {
+            const { [e.item.label]: _gone, ...rest } = getPresets();
+            await setPresets(rest);
+            fill();
+        });
+        pick.onDidAccept(() => {
+            chosen = pick.selectedItems[0] && pick.selectedItems[0].label;
+            pick.hide();
+        });
+        pick.onDidHide(() => {
+            pick.dispose();
+            resolve(chosen);
+        });
+        pick.show();
+    });
 }
 
 function openPlot(uri, media, existingPanel) {
@@ -115,7 +156,7 @@ function openPlot(uri, media, existingPanel) {
     view.onDidReceiveMessage(async (m) => {
         switch (m.type) {
             case 'ready':
-                view.postMessage({ type: 'init', theme: theme(), saved: readSaved(main)[saveKeyFor(main)] });
+                view.postMessage({ type: 'init', theme: theme(), saved: readSaved(main)[saveKeyFor(main)], presets: getPresets() });
                 break;
             case 'files': // the webview says which extra files its options use
                 extra = (m.paths || []).filter((p) => p !== main);
@@ -139,16 +180,36 @@ function openPlot(uri, media, existingPanel) {
                 await vscode.workspace.getConfiguration('dataPlotter').update('theme', m.theme, vscode.ConfigurationTarget.Global);
                 break;
             case 'save': {
+                // sent a moment after every change; without an open folder there is nowhere to keep them
                 const target = saveFileFor(main);
                 if (!target) {
-                    vscode.window.showWarningMessage('Open a folder in VS Code to save plot options.');
                     break;
                 }
-                const all = readSaved(main);
-                all[saveKeyFor(main)] = m.options;
-                await fs.promises.mkdir(path.dirname(target), { recursive: true });
-                await fs.promises.writeFile(target, JSON.stringify(all, null, 2));
-                view.postMessage({ type: 'status', text: 'Saved for ' + saveKeyFor(main) });
+                try {
+                    const all = readSaved(main);
+                    all[saveKeyFor(main)] = m.options;
+                    await fs.promises.mkdir(path.dirname(target), { recursive: true });
+                    await fs.promises.writeFile(target, JSON.stringify(all, null, 2));
+                } catch (err) {
+                    view.postMessage({ type: 'status', text: 'Could not save the options: ' + (err.message || err) });
+                }
+                break;
+            }
+            case 'presetSave': {
+                const name = m.name || (await vscode.window.showInputBox({
+                    title: 'Save as preset',
+                    prompt: 'Name of the preset. An existing preset with this name is replaced.',
+                    validateInput: (v) => (v.trim() ? null : 'Type a name')
+                }));
+                if (name && name.trim()) {
+                    await setPresets({ ...getPresets(), [name.trim()]: m.preset });
+                    view.postMessage({ type: 'status', text: name.trim() === 'Default' ? 'New files now start from these options' : 'Saved preset "' + name.trim() + '"' });
+                }
+                break;
+            }
+            case 'presetLoad': {
+                const name = await pickPreset();
+                if (name) view.postMessage({ type: 'preset', name });
                 break;
             }
             case 'png': {

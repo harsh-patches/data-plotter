@@ -19,6 +19,7 @@
     let charts = [];
     let view = null; // {min, max} while zoomed in, null at the home range
     let live = false;
+    let dragChart = null; // the subplot a drag started on
     let markDown = null; // where the mouse went down, to tell a click from a zoom drag
     let marking = false; // "Mark" in the toolbar: a click on the plot pins a vertical line there
     let tab = 'Data';
@@ -30,27 +31,48 @@
 
     // ---------------------------------------------------------------- data
 
-    /** Text of a CSV / TSV / whitespace-separated file -> numeric columns. Columns without any number are dropped. */
+    /**
+     * Text of a CSV / TSV / whitespace-separated file -> numeric columns. Columns without any number are dropped.
+     * Skipped: comment lines (#, %, and the @ / & lines of GROMACS .xvg files), and lines of notes above the table
+     * such as the "Device: …" block a data logger writes. Column names come from a header row, a commented header
+     * (numpy.savetxt writes "# a,b,c") or the .xvg legends.
+     */
     function parseTable(text) {
-        let lines = text.split(/\r?\n/).filter((l) => l.trim() !== '');
-        let headerLine = null;
-        if (lines.length && lines[0].trim().startsWith('#')) {
-            headerLine = lines[0].replace(/^\s*#\s*/, ''); // np.savetxt writes "# a,b,c"
-        }
-        lines = lines.filter((l) => !l.trim().startsWith('#'));
+        const all = text.split(/\r?\n/).filter((l) => l.trim() !== '');
+        const comments = all.filter((l) => /^\s*[#%]/.test(l)).map((l) => l.replace(/^\s*[#%]+\s*/, ''));
+        const xvg = all.filter((l) => /^\s*@/.test(l));
+        let lines = all.filter((l) => !/^\s*[#%@&]/.test(l));
         if (!lines.length) {
             return { names: [], cols: [], rows: 0 };
         }
-        const probe = lines[Math.min(1, lines.length - 1)];
+        const probe = lines[Math.max(lines.length >> 1, Math.min(1, lines.length - 1))]; // a line from the middle: the top may be notes
         const delim = [',', '\t', ';'].sort((a, b) => probe.split(b).length - probe.split(a).length)[0];
         const split = probe.includes(delim)
             ? (l) => l.split(delim).map((c) => c.trim().replace(/^"(.*)"$/, '$1'))
             : (l) => l.trim().split(/\s+/);
         const isNum = (c) => c !== '' && !isNaN(Number(c));
-        if (headerLine === null && split(lines[0]).some((c) => c !== '' && !isNum(c))) {
-            headerLine = lines.shift();
+        const fields = split(probe).length;
+        // Notes above the table: leading lines with a different number of fields than the table itself.
+        let start = 0;
+        while (start < lines.length - 1 && start < 500 && split(lines[start]).length !== fields) {
+            start++;
         }
-        const width = Math.max(split(lines[0] || '').length, headerLine ? split(headerLine).length : 0);
+        lines = lines.slice(split(lines[start]).length === fields ? start : 0);
+        let header = null;
+        if (!split(lines[0]).some(isNum)) {
+            header = split(lines.shift());
+            while (lines.length > 1 && !split(lines[0]).some(isNum)) {
+                lines.shift(); // a second header row, e.g. units
+            }
+        }
+        const width = Math.max(split(lines[0] || '').length, header ? header.length : 0);
+        if (!header) {
+            // the last comment that names exactly as many columns as there are
+            header = comments.map(split).filter((c) => c.length === width && !c.every(isNum)).pop() || [];
+            const quoted = (re) => xvg.map((l) => re.exec(l)).filter(Boolean);
+            quoted(/^\s*@\s*xaxis\s+label\s+"(.*)"/).forEach((m) => (header[0] = header[0] || m[1]));
+            quoted(/^\s*@\s*s(\d+)\s+legend\s+"(.*)"/).forEach((m) => (header[+m[1] + 1] = header[+m[1] + 1] || m[2]));
+        }
         const raw = Array.from({ length: width }, () => new Float64Array(lines.length));
         for (let r = 0; r < lines.length; r++) {
             const cells = split(lines[r]);
@@ -59,7 +81,6 @@
                 raw[c][r] = v === undefined || v === '' ? NaN : Number(v);
             }
         }
-        const header = headerLine ? split(headerLine) : [];
         const names = [];
         const cols = [];
         raw.forEach((col, c) => {
@@ -103,13 +124,13 @@
         return null;
     }
     /** X values for a file: the chosen column (same name in other files, else their first column) or the row number. */
-    function xOf(f) {
+    function xOf(f, key = opt.x) {
         const t = files[f].table;
-        if (opt.x !== ROW) {
-            if (f === 0 && computed[opt.x]) {
-                return computed[opt.x];
+        if (key !== ROW) {
+            if (f === 0 && computed[key]) {
+                return computed[key];
             }
-            const i = t.names.indexOf(opt.x);
+            const i = t.names.indexOf(key);
             if (i >= 0 || t.cols.length) {
                 return t.cols[Math.max(i, 0)];
             }
@@ -117,41 +138,217 @@
         return Float64Array.from({ length: t.rows }, (_, i) => i);
     }
 
-    /** Evaluate opt.computed over the main file. Expressions use column names, Math functions and col("name"). */
+    // ---------------------------------------------------------------- computed columns
+    // A formula is a JavaScript expression worked out row by row: `position * 2`, `sqrt(a**2 + b**2)`, `x > 0 ? x : 0`.
+    // On top of that, the functions below take whole columns, so `y / max(y)` or `gradient(y, x)` work too.
+    // A name followed by "(" is a function, without it a column, so a column may be called `max` or `log`.
+
+    const finite = (a) => Array.prototype.filter.call(a, (v) => v === v);
+    const total = (a) => finite(a).reduce((s, v) => s + v, 0);
+    const mean = (a) => total(a) / finite(a).length;
+    const least = (a) => finite(a).reduce((m, v) => (v < m ? v : m), Infinity);
+    const most = (a) => finite(a).reduce((m, v) => (v > m ? v : m), -Infinity);
+    /** Column functions. Gaps (empty cells) are skipped by the ones that give a single number. */
+    const FUNCS = {
+        sum: total,
+        mean,
+        average: mean,
+        min: least,
+        max: most,
+        std: (a) => {
+            const m = mean(a);
+            return Math.sqrt(mean(a.map((v) => (v - m) ** 2)));
+        },
+        median: (a) => {
+            const f = finite(a).sort((p, q) => p - q);
+            return f.length % 2 ? f[f.length >> 1] : (f[f.length / 2 - 1] + f[f.length / 2]) / 2;
+        },
+        norm: (a) => {
+            const lo = least(a);
+            const span = most(a) - lo;
+            return a.map((v) => (v - lo) / span); // 0 … 1
+        },
+        cumsum: (a) => {
+            let s = 0;
+            return a.map((v) => (v === v ? (s += v) : NaN));
+        },
+        diff: (a) => a.map((v, i) => (i ? v - a[i - 1] : NaN)),
+        shift: (a, k = 1) => a.map((_, i) => a[i - Math.round(k)] ?? NaN),
+        /** Average over n neighbouring rows, centred; fewer at the two ends. */
+        smooth: (a, n = 5) => {
+            const half = Math.max(Math.floor(n / 2), 0);
+            const sums = new Float64Array(a.length + 1);
+            const counts = new Float64Array(a.length + 1);
+            a.forEach((v, i) => {
+                sums[i + 1] = sums[i] + (v === v ? v : 0);
+                counts[i + 1] = counts[i] + (v === v ? 1 : 0);
+            });
+            return a.map((_, i) => {
+                const lo = Math.max(i - half, 0);
+                const hi = Math.min(i + half + 1, a.length);
+                return (sums[hi] - sums[lo]) / (counts[hi] - counts[lo]);
+            });
+        },
+        /** dy/dx from the rows before and after (from one side at the two ends). */
+        gradient: (y, x) =>
+            y.map((_, i) => {
+                const p = Math.max(i - 1, 0);
+                const q = Math.min(i + 1, y.length - 1);
+                return (y[q] - y[p]) / (x[q] - x[p]);
+            }),
+        /** Running integral of y over x by the trapezium rule, starting at 0. */
+        integral: (y, x) => {
+            let s = 0;
+            return y.map((v, i) => {
+                const step = i ? ((v + y[i - 1]) / 2) * (x[i] - x[i - 1]) : 0;
+                return step === step ? (s += step) : NaN;
+            });
+        }
+    };
+    const MATHS = Object.getOwnPropertyNames(Math).join(',');
+
+    /** Index of the ")" that closes the "(" just before position i. */
+    function closeParen(s, i) {
+        for (let depth = 1; i < s.length; i++) {
+            const ch = s[i];
+            if (ch === '"' || ch === "'" || ch === '`') {
+                for (i++; i < s.length && s[i] !== ch; i++) {
+                    s[i] === '\\' && i++;
+                }
+            } else if ('([{'.includes(ch)) {
+                depth++;
+            } else if (')]}'.includes(ch) && --depth === 0) {
+                return i;
+            }
+        }
+        throw new Error('a bracket is not closed');
+    }
+    /** "a, f(b, c), d" -> ["a", "f(b, c)", "d"] */
+    function splitArgs(s) {
+        const args = [];
+        let start = 0;
+        let depth = 0;
+        for (let i = 0; i < s.length; i++) {
+            const ch = s[i];
+            if (ch === '"' || ch === "'" || ch === '`') {
+                for (i++; i < s.length && s[i] !== ch; i++) {
+                    s[i] === '\\' && i++;
+                }
+            } else if ('([{'.includes(ch)) {
+                depth++;
+            } else if (')]}'.includes(ch)) {
+                depth--;
+            } else if (ch === ',' && !depth) {
+                args.push(s.slice(start, i).trim());
+                start = i + 1;
+            }
+        }
+        args.push(s.slice(start).trim());
+        return args.length === 1 && !args[0] ? [] : args;
+    }
+    /** A column of the main file, or "file.csv::name" of another file read at the main file's X values. */
+    function lookup(key, ctx) {
+        if (key in ctx.C) {
+            return ctx.C[key];
+        }
+        const [fname, cname] = String(key).split(SEP);
+        const f = files.findIndex((file, i) => i > 0 && file.name === fname);
+        const c = f > 0 ? files[f].table.names.indexOf(cname) : -1;
+        if (c < 0) {
+            throw new Error('there is no column "' + key + '"');
+        }
+        // the other file rarely has the same samples: take its value at each X of this file, on the straight line between its two nearest samples
+        const [xs, ys] = tableFor(f, [files[f].table.cols[c]]);
+        return Float64Array.from(ctx.x, (x) => valueAt(xs, ys, x, false) ?? NaN);
+    }
+    /** Work out one whole-column function call; gives a column or a single number. */
+    function callFunction(name, args, ctx) {
+        const column = (a) => evaluate(a, ctx);
+        const number = (a) => evaluate(a, ctx)[0];
+        if (!args.length || args.some((a) => !a)) {
+            throw new Error(name + '() needs ' + (name === 'linspace' ? 'a start and an end' : 'a column') + ' inside the brackets');
+        }
+        if (name === 'col') {
+            return lookup(new Function('return (' + args[0] + ')')(), ctx);
+        }
+        if (name === 'linspace') {
+            const [a, b] = [number(args[0]), number(args[1] ?? args[0])];
+            return Float64Array.from({ length: ctx.n }, (_, i) => a + ((b - a) * i) / Math.max(ctx.n - 1, 1));
+        }
+        if (name === 'gradient' || name === 'integral') {
+            return FUNCS[name](column(args[0]), args[1] ? column(args[1]) : ctx.x);
+        }
+        return FUNCS[name](column(args[0]), args[1] === undefined ? undefined : number(args[1]));
+    }
+    /** The formula as JavaScript for one row $i: columns become $C[name][$i], whole-column calls become ready-made values in $T. */
+    function rewrite(expr, ctx) {
+        const token = /(["'`])(?:\\.|(?!\1)[^\\])*\1|[A-Za-z_$][\w$]*|\d[\w.]*/g; // a string, a name, or a number
+        let out = '';
+        let last = 0;
+        for (let m; (m = token.exec(expr)); ) {
+            const name = m[0];
+            if (m[1] || /^\d/.test(name) || expr[m.index - 1] === '.') {
+                continue;
+            }
+            const call = /^\s*\(/.exec(expr.slice(token.lastIndex));
+            let put = null;
+            if (call) {
+                const open = token.lastIndex + call[0].length;
+                const close = closeParen(expr, open);
+                const args = splitArgs(expr.slice(open, close));
+                // min(a, b) and max(a, b) stay the ordinary "smaller / larger of these"; with one column they span it
+                if (name === 'col' || name === 'linspace' || (name in FUNCS && !((name === 'min' || name === 'max') && args.length > 1))) {
+                    const value = callFunction(name, args, ctx);
+                    put = '$T[' + (ctx.T.push(value) - 1) + ']' + (typeof value === 'number' ? '' : '[$i]');
+                    token.lastIndex = close + 1;
+                }
+            } else if (name in ctx.C) {
+                put = '$C[' + JSON.stringify(name) + '][$i]';
+            } else if (name === 'row') {
+                put = '$i';
+            }
+            if (put !== null) {
+                out += expr.slice(last, m.index) + put;
+                last = token.lastIndex;
+            }
+        }
+        return out + expr.slice(last);
+    }
+    /** A formula -> one value per row of the main file. */
+    function evaluate(expr, ctx) {
+        const own = { ...ctx, T: [] };
+        const out = new Float64Array(ctx.n);
+        new Function('$C', '$T', '$n', '$out', 'const {' + MATHS + '} = Math; for (let $i = 0; $i < $n; $i++) { $out[$i] = (' + rewrite(expr, own) + '); }')(ctx.C, own.T, ctx.n, out);
+        return out;
+    }
+    /** Evaluate opt.computed over the main file, in order, so a formula can use the computed columns above it. */
     function runComputed() {
         computed = {};
         let error = '';
         const t = main();
         for (const { name, expr } of opt.computed) {
-            if (!name || !expr || t.names.includes(name)) {
+            if (!name || !expr) {
                 continue;
             }
-            const C = {};
+            const C = Object.create(null);
             t.names.forEach((n, i) => (C[n] = t.cols[i]));
             Object.assign(C, computed);
-            const ident = /^[A-Za-z_$][\w$]*$/;
-            const used = Object.keys(C).filter((n) => ident.test(n) && new RegExp('(^|[^\\w$.])' + n.replace(/\$/g, '\\$') + '($|[^\\w$])').test(expr));
-            const maths = Object.getOwnPropertyNames(Math).filter((m) => !used.includes(m));
-            const out = new Float64Array(t.rows);
             try {
-                new Function(
-                    'C', 'n', 'out',
-                    'const {' + maths.join(',') + '} = Math; let i = 0;' +
-                        'const col = (k) => { if (!C[k]) throw new Error("no column " + k); return C[k][i]; };' +
-                        'for (i = 0; i < n; i++) {' + used.map((n) => 'const ' + n + ' = C.' + n + '[i];').join('') +
-                        'out[i] = (' + expr + '); }'
-                )(C, t.rows, out);
-                computed[name] = out;
+                if (name in C) {
+                    throw new Error('there is already a column with this name');
+                }
+                computed[name] = evaluate(expr, { C, n: t.rows, x: xOf(0) });
             } catch (err) {
-                error = name + ': ' + err.message;
+                const unknown = /^(\S+) is not (defined|a function)/.exec(err.message);
+                error = name + ': ' + (unknown ? '"' + unknown[1] + '" is not a column or a function here' : err.message);
             }
         }
         $('dialog-error').textContent = error;
     }
 
     /** [x, y1, y2…] of one file for uPlot: x ascending, gaps as null. */
-    function tableFor(f, ys) {
-        const x = xOf(f);
+    function tableFor(f, ys, xKey) {
+        const x = xOf(f, xKey);
         const n = x.length;
         let order = null;
         for (let i = 0, prev = -Infinity; i < n; i++) {
@@ -209,7 +406,12 @@
             opt.y = d.y.filter((k) => k !== opt.x || d.y.length === 1);
         }
         opt.groups = opt.groups.map((g) => (Array.isArray(g) ? { keys: g } : g)); // older saved options stored plain lists
-        opt.groups.forEach((g) => (g.keys = (g.keys || []).filter((k) => opt.y.includes(k))));
+        opt.groups.forEach((g) => {
+            g.keys = (g.keys || []).filter((k) => opt.y.includes(k));
+            if (g.x && g.x !== ROW && !mainNames().includes(g.x)) {
+                delete g.x;
+            }
+        });
         opt.lines = (opt.lines || []).filter((l) => l && (l.axis === 'x' || l.axis === 'y'));
     }
     const styleOf = (key) => opt.style[key] || {};
@@ -263,8 +465,9 @@
     }
     function homeX(u) {
         const d = u.data[0];
-        let lo = u.panel.xMin ?? opt.xMin ?? d[0];
-        let hi = u.panel.xMax ?? opt.xMax ?? d[d.length - 1];
+        const general = u.ownX ? {} : opt; // the range in the Axes tab belongs to the main X axis
+        let lo = u.panel.xMin ?? general.xMin ?? d[0];
+        let hi = u.panel.xMax ?? general.xMax ?? d[d.length - 1];
         if (!(hi > lo)) {
             lo = (lo ?? 0) - 1;
             hi = lo + 2;
@@ -274,9 +477,31 @@
     /** Put every chart at the zoomed range, or at the home range. */
     function applyView(list) {
         list.forEach((u) => {
-            const [lo, hi] = view ? [view.min, view.max] : homeX(u);
-            u.setScale('x', { min: lo, max: hi });
+            const home = homeX(u);
+            // subplots on the main X axis share the same values; one with its own X axis gets the same proportion of its range
+            const [lo, hi] = !view ? home : u.ownX || view.min == null ? view.fx.map((f) => lerp(home, f, opt.xLog)) : [view.min, view.max];
+            u.setScale('x', { min: lo, max: hi }); // uPlot then works out Y again, through each chart's yRange
         });
+    }
+    // Positions inside a range as a fraction 0…1, measured on a log axis in decades.
+    const toScale = (v, log) => (log ? Math.log10(v) : v);
+    const lerp = ([a, b], f, log) => {
+        const v = toScale(a, log) + f * (toScale(b, log) - toScale(a, log));
+        return log ? Math.pow(10, v) : v;
+    };
+    const frac = ([a, b], v, log) => (toScale(v, log) - toScale(a, log)) / (toScale(b, log) - toScale(a, log));
+    /**
+     * Zoom every subplot: `u` shows x0…x1, and (after a box drag) the part `fy` of its Y range.
+     * view = { min, max: the X range for subplots on the main axis; fx, fy: the same as fractions of the full range }.
+     */
+    function zoomTo(u, x0, x1, fy) {
+        const fx = [frac(homeX(u), x0, opt.xLog), frac(homeX(u), x1, opt.xLog)];
+        const lead = u.ownX ? charts.find((c) => !c.ownX) : u;
+        const abs = !lead ? [] : lead === u ? [x0, x1] : fx.map((f) => lerp(homeX(lead), f, opt.xLog));
+        fy = fy || (view && view.fy) || null;
+        const whole = (f) => !f || (Math.abs(f[0]) < 1e-9 && Math.abs(f[1] - 1) < 1e-9);
+        view = whole(fx) && whole(fy) ? null : { min: abs[0], max: abs[1], fx, fy };
+        applyView(charts);
     }
 
     /** Value of a series at x, linear between the two neighbouring samples; null outside the data or inside a gap. */
@@ -324,7 +549,7 @@
         }
         return out;
     }
-    const xName = () => (opt.x === ROW ? 'index' : opt.x);
+    const xName = (key = opt.x) => (key === ROW ? 'index' : key);
     const pinned = () => (opt.legend ? opt.lines.find((l) => l.axis === 'x' && l.legend && l.value != null) : null);
 
     /** The lines from the Lines tab, drawn over a finished plot, with the values where they meet each series. */
@@ -387,6 +612,9 @@
             const color = line.color || t.mark;
             const v = line.value;
             if (line.axis === 'x') {
+                if (u.ownX) {
+                    continue; // an X value of the main axis means nothing on this subplot's own axis
+                }
                 const px = Math.round(u.valToPos(v, 'x', true));
                 if (!inside(px, b.left, right)) {
                     continue;
@@ -429,7 +657,7 @@
     /** With a line marked "in legend", the legend shows the values at that X whenever the cursor is not giving its own. */
     function pinLegend(u) {
         const pin = pinned();
-        if (!pin || (opt.liveLegend && !u.still && u.cursor.idx != null)) {
+        if (!pin || u.ownX || (opt.liveLegend && !u.still && u.cursor.idx != null)) {
             return;
         }
         const rows = [...u.root.querySelectorAll('.u-legend .u-series')];
@@ -477,6 +705,7 @@
     }
 
     const SNAP = 0.25; // line points snap to quarter pixels: smooth curves, and samples closer than that are still merged
+    const BOX_DRAG = 50; // pixels a drag must move up or down before it selects a box instead of an X range
     const MARKERS = [['', 'none'], ['circle', '● circle'], ['square', '■ square'], ['triangle', '▲ triangle'], ['diamond', '◆ diamond'], ['cross', '✕ cross'], ['plus', '+ plus']];
 
     /** K scales everything drawn (fonts, line widths, spacing): 1 on screen, larger for a saved image. */
@@ -490,7 +719,9 @@
             }
         });
         const ordered = [...byFile.values()].flat();
-        const tables = [...byFile.entries()].map(([f, list]) => tableFor(f, list.map((s) => s.y)));
+        const xKey = panel.x || opt.x;
+        const ownX = xKey !== opt.x; // this subplot has an X axis of its own
+        const tables = [...byFile.entries()].map(([f, list]) => tableFor(f, list.map((s) => s.y), xKey));
         const data = tables.length === 1 ? tables[0] : uPlot.join(tables); // different files: merged on X, gaps where a file has no sample
         const axisColor = opt.axisColor || t.axis;
         const d = digits();
@@ -500,13 +731,32 @@
             size: 50 * K, labelSize: 30 * K, gap: 5 * K,
             grid: { show: opt.grid, stroke: t.grid, width: K }, ticks: { stroke: axisColor, width: K, size: 10 * K }
         });
-        const yRange = (u, min, max) => {
+        const yHome = (min, max) => {
             const auto = min == null ? [0, 1] : opt.yLog ? uPlot.rangeLog(min, max, 10, true) : uPlot.rangeNum(min, max, 0.1, true);
             return [panel.yMin ?? opt.yMin ?? auto[0], panel.yMax ?? opt.yMax ?? auto[1]];
         };
+        let all = null; // smallest and largest Y in the whole file, found when first needed
+        const fullY = () => {
+            if (!all) {
+                let lo = Infinity;
+                let hi = -Infinity;
+                for (let s = 1; s < data.length; s++) {
+                    for (const v of data[s]) {
+                        if (v != null && v === v) {
+                            v < lo && (lo = v);
+                            v > hi && (hi = v);
+                        }
+                    }
+                }
+                all = lo <= hi ? [lo, hi] : [null, null];
+            }
+            return all;
+        };
+        // Normally Y follows the data in view. After a box zoom it is a fixed part of the full Y range instead.
+        const yRange = (u, min, max) => (view && view.fy ? view.fy.map((f) => lerp(yHome(...fullY()), f, opt.yLog)) : yHome(min, max));
         const yName = panel.yLabel || opt.yLabel || (ordered.length <= 3 ? ordered.map((s) => labelOf(s.key)).join(', ') : '');
-        const labelChars = Math.max(xName().length, ...ordered.map((s) => labelOf(s.key).length));
-        const values = !!pinned() || (opt.liveLegend && !still); // does the legend carry numbers?
+        const labelChars = Math.max(xName(xKey).length, ...ordered.map((s) => labelOf(s.key).length));
+        const values = (!ownX && !!pinned()) || (opt.liveLegend && !still); // does the legend carry numbers?
         const valChars = values ? Math.max(d + 7, 12) + 1 : 0;
         host.style.setProperty('--val', valChars + 'ch');
         host.style.setProperty('--cell', Math.min(labelChars, 40) + valChars + 7 + 'ch');
@@ -517,7 +767,7 @@
                 width, height,
                 title: panel.title || undefined,
                 series: [
-                    { label: xName(), value },
+                    { label: xName(xKey), value },
                     ...ordered.map((s, i) => {
                         const st = styleOf(s.key);
                         const stroke = rgba(colors[i], st.alpha);
@@ -533,13 +783,14 @@
                         };
                     })
                 ],
-                axes: [{ ...axis(panel.xLabel || opt.xLabel || xName()), space: 50 * K }, { ...axis(yName), size: (self, vals) => (vals ? Math.max(...vals.map((v) => v.length), 3) * 7.5 + 30 : 50) * K, space: 30 * K }],
+                axes: [{ ...axis(panel.xLabel || (!ownX && opt.xLabel) || xName(xKey)), space: 50 * K }, { ...axis(yName), size: (self, vals) => (vals ? Math.max(...vals.map((v) => v.length), 3) * 7.5 + 30 : 50) * K, space: 30 * K }],
                 scales: { x: { time: false, distr: opt.xLog ? 3 : 1 }, y: { distr: opt.yLog ? 3 : 1, range: yRange } },
                 legend: { show: opt.legend, live: values },
                 cursor: {
                     show: opt.cursor && !still,
-                    sync: still ? undefined : { key: 'data-plotter' },
-                    drag: { x: true, y: false },
+                    sync: still || ownX ? undefined : { key: 'data-plotter' },
+                    // a sideways drag selects an X range; one that also moves this far up or down selects a box
+                    drag: { x: true, y: true, uni: BOX_DRAG, setScale: false },
                     // the point under the cursor: a ring in the series colour, filled with the background, so it stands out from the line
                     points: { size: 11, width: 2.5, stroke: (self, i) => colors[i - 1], fill: t.bg },
                     bind: {
@@ -553,18 +804,18 @@
                 hooks: {
                     draw: [drawLines],
                     setLegend: [pinLegend],
-                    setScale: [
-                        (self, key) => {
-                            if (key !== 'x' || !self.ready) {
+                    setSelect: [
+                        (self) => {
+                            // the end of a drag: zoom to the selection ourselves, so every subplot follows
+                            const { left, top, width, height } = self.select;
+                            if (dragChart !== self || !charts.includes(self) || !(width > 0 || height > 0)) { // (not a plot that was redrawn mid-drag)
                                 return;
                             }
-                            const { min, max } = self.scales.x;
-                            const [lo, hi] = view ? [view.min, view.max] : homeX(self);
-                            if ((min === lo && max === hi) || !(max > min)) {
-                                return; // our own applyView, not a zoom
-                            }
-                            view = { min, max }; // a drag zoom on one subplot applies to all of them
-                            applyView(charts.filter((c) => c !== self));
+                            dragChart = null;
+                            setTimeout(() => charts.forEach((c) => c.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false)), 0);
+                            const boxed = height < self.over.clientHeight - 1;
+                            const fy = boxed ? [top + height, top].map((p) => frac(yHome(...fullY()), self.posToVal(p, 'y'), opt.yLog)) : null;
+                            zoomTo(self, self.posToVal(left, 'x'), self.posToVal(left + width, 'x'), fy);
                         }
                     ]
                 }
@@ -573,16 +824,35 @@
             host
         );
         u.panel = panel;
+        u.ownX = ownX;
         u.K = K;
         u.colors = [null, ...colors];
         u.span = tables.length > 1;
         u.still = still;
         if (!still) {
             // "Mark" in the toolbar: a click (not a drag) pins a vertical line at the sample under the cursor; a click on a line removes it
-            u.over.addEventListener('mousedown', (e) => (markDown = [e.clientX, e.clientY]));
+            u.over.addEventListener('mousedown', (e) => {
+                markDown = [e.clientX, e.clientY];
+                dragChart = u;
+            });
+            // The wheel, or a pinch on a trackpad (which arrives as Ctrl+wheel), zooms X around the cursor.
+            u.over.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                const log = opt.xLog;
+                const [lo, hi] = [u.scales.x.min, u.scales.x.max].map((v) => toScale(v, log));
+                const [h0, h1] = homeX(u).map((v) => toScale(v, log));
+                const box = u.over.getBoundingClientRect();
+                const c = lo + ((e.clientX - box.left) / box.width) * (hi - lo);
+                const k = Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)); // above 1 zooms out
+                const a = Math.max(c - (c - lo) * k, h0); // never wider than the full range
+                const b = Math.min(c + (hi - c) * k, h1);
+                if (b - a > (h1 - h0) * 1e-9) {
+                    zoomTo(u, ...[a, b].map((v) => (log ? Math.pow(10, v) : v)));
+                }
+            }, { passive: false });
             u.over.addEventListener('click', (e) => {
                 const i = u.cursor.idx;
-                if (!marking || i == null || !markDown || Math.abs(e.clientX - markDown[0]) + Math.abs(e.clientY - markDown[1]) > 4) {
+                if (!marking || u.ownX || i == null || !markDown || Math.abs(e.clientX - markDown[0]) + Math.abs(e.clientY - markDown[1]) > 4) {
                     return;
                 }
                 // A second click on the same sample (or on the line) takes the mark away again, so a double-click leaves none.
@@ -622,10 +892,7 @@
         });
         applyView(made);
         await fit(made);
-        made.forEach((u) => {
-            pinLegend(u);
-            u.ready = !still; // from here on a change of the X range is the user zooming
-        });
+        made.forEach(pinLegend);
         return made;
     }
     /** Resize charts to their container. Legends keep a fixed height for a given width, so this settles at once. */
@@ -696,7 +963,7 @@
     // ---------------------------------------------------------------- PNG
 
     /**
-     * The plot as a canvas, with title and legend: laid out as on screen, with 1, 2, 4 or 6 times its pixels
+     * The plot as a canvas, with title and legend: laid out as on screen, with 1 to 8 times its pixels
      * (Options, Layout) so it stays sharp when enlarged or printed.
      */
     async function exportCanvas() {
@@ -830,7 +1097,7 @@
         p.x = opt.x === ROW ? ROW : pos(opt.x);
         p.y = opt.y.map(pos).filter((i) => i >= 0);
         p.style = Object.fromEntries(Object.entries(opt.style).filter(([k]) => pos(k) >= 0).map(([k, st]) => [pos(k), st]));
-        p.groups = opt.groups.map((g) => ({ ...g, keys: g.keys.map(pos).filter((i) => i >= 0) }));
+        p.groups = opt.groups.map((g) => ({ ...g, keys: g.keys.map(pos).filter((i) => i >= 0), x: !g.x || g.x === ROW ? g.x : pos(g.x) }));
         return p;
     }
     /** Options for the current file from a preset. Columns the preset does not know are plotted with default style. */
@@ -845,7 +1112,7 @@
             o.y = defaults().y;
         }
         o.style = Object.fromEntries(Object.entries(p.style || {}).filter(([i]) => names[i] !== undefined).map(([i, st]) => [names[i], st]));
-        o.groups = (p.groups || []).map((g) => ({ ...g, keys: at(g.keys) }));
+        o.groups = (p.groups || []).map((g) => ({ ...g, keys: at(g.keys), x: typeof g.x === 'number' ? names[g.x] : g.x }));
         o.preset = name;
         return o;
     }
@@ -913,6 +1180,33 @@
         }
     };
 
+    let helpOpen = false;
+    const HELP = [
+        ['position * 2    sqrt(a**2 + b**2)', 'arithmetic on columns, worked out row by row'],
+        ['sin cos tan exp log log10 sqrt abs round floor …   PI  E', 'the usual maths functions and constants'],
+        ['x > 0 ? x : 0', 'a condition: x where it is positive, otherwise 0'],
+        ['col("my column")', 'a column whose name has spaces or symbols'],
+        ['mean(y)  std(y)  sum(y)  min(y)  max(y)  median(y)', 'one number from the whole column, e.g.  y - mean(y)'],
+        ['norm(y)', 'the column scaled to 0 … 1'],
+        ['cumsum(y)    diff(y)', 'running total; change from the row before'],
+        ['smooth(y, 20)', 'average over 20 neighbouring rows'],
+        ['shift(y, 3)', 'the column moved down by 3 rows'],
+        ['gradient(y, x)    integral(y, x)', 'derivative and running integral; x is the X axis if left out'],
+        ['row    linspace(0, 10)', 'row number from 0; evenly spaced values from 0 to 10'],
+        ['max(max)', 'a name followed by ( is the function, without it the column'],
+        ['col("other.csv::name")', 'a column of another added file, read at this file\'s X values']
+    ];
+    /** Change the name or formula of a computed column; one that starts working is ticked under Y at once. */
+    function setComputed(c, key, value) {
+        const worked = !!computed[c.name];
+        const ticked = opt.y.includes(c.name);
+        c[key] = value;
+        validate();
+        if ((ticked || !worked) && computed[c.name] && !opt.y.includes(c.name)) {
+            opt.y.push(c.name);
+        }
+        changed(true);
+    }
     const TABS = {
         Data() {
             const yBox = (keys, show) =>
@@ -937,12 +1231,19 @@
                 el('h4', {}, 'Computed columns'),
                 opt.computed.map((c, i) =>
                     el('div', { className: 'row' },
-                        el('input', { type: 'text', value: c.name, placeholder: 'name', style: 'flex:0 0 14ch', onchange: (e) => ((c.name = e.target.value.trim()), changed(true)) }),
+                        el('input', { type: 'text', value: c.name, placeholder: 'name', style: 'flex:0 0 14ch', onchange: (e) => setComputed(c, 'name', e.target.value.trim()) }),
                         '=',
-                        el('input', { type: 'text', value: c.expr, placeholder: 'position * 2', onchange: (e) => ((c.expr = e.target.value), changed(true)) }),
-                        el('button', { onclick: () => (opt.computed.splice(i, 1), changed(true)) }, '✕'))),
+                        el('input', { type: 'text', value: c.expr, placeholder: 'position * 2', onchange: (e) => setComputed(c, 'expr', e.target.value) }),
+                        el('button', { title: 'Remove this column', onclick: () => (opt.computed.splice(i, 1), changed(true)) }, '✕'))),
                 el('div', { className: 'row' }, el('button', { onclick: () => (opt.computed.push({ name: '', expr: '' }), showTab()) }, 'Add computed column')),
-                el('div', { className: 'hint' }, 'Use column names and maths, e.g.  position * 2,  sqrt(a*a + b*b),  col("my column") - 1.  Then tick the new column under Y.')
+                el('details', { className: 'help', open: helpOpen, ontoggle: (e) => (helpOpen = e.target.open) },
+                    el('summary', {}, 'What can I write in a formula?'),
+                    el('table', {}, HELP.map(([code, means]) => el('tr', {}, el('td', {}, el('code', {}, code)), el('td', {}, means)))),
+                    files.length > 1
+                        ? el('div', { className: 'hint' }, 'Columns of the other files: ',
+                            files.slice(1).flatMap((f) => f.table.names.map((n) => el('code', {}, 'col("' + f.name + SEP + n + '") '))))
+                        : null),
+                el('div', { className: 'hint' }, 'A new column is plotted as soon as its formula works; it can also be chosen as the X axis.')
             ];
         },
         Series() {
@@ -994,6 +1295,7 @@
                                 opt.y.map((k) => check(labelOf(k), g.keys.includes(k), (on) => toggleIn(g.keys, k, on))),
                                 el('button', { title: 'Remove this group', style: 'margin-left:auto', onclick: () => (opt.groups.splice(i, 1), changed(true)) }, '✕')),
                             el('div', { className: 'row' },
+                                field('X axis', select(g.x || '', [['', 'as in the Data tab'], [ROW, 'Row index'], ...mainNames().map((n) => [n, n])], (v) => ((g.x = v || undefined), (view = null)))),
                                 text(g.title, (v) => (g.title = v), 'title'),
                                 text(g.xLabel, (v) => (g.xLabel = v), 'X label'),
                                 text(g.yLabel, (v) => (g.yLabel = v), 'Y label')),
@@ -1011,7 +1313,7 @@
                     check('Show cursor', opt.cursor, (on) => (opt.cursor = on))),
                 el('h4', {}, 'Saved and copied images'),
                 el('div', { className: 'row' },
-                    field('Image resolution', select(String(opt.imageScale || 2), [['1', '1×'], ['2', '2×'], ['4', '4×'], ['6', '6×']], (v) => (opt.imageScale = Number(v))))),
+                    field('Image resolution', select(String(opt.imageScale || 2), [['1', '1×'], ['2', '2×'], ['4', '4×'], ['6', '6×'], ['8', '8×']], (v) => (opt.imageScale = Number(v))))),
                 el('div', { className: 'hint' }, 'Times the size on screen, in pixels. Higher stays sharp when the image is enlarged or printed, and makes a bigger file.')
             ];
         }
@@ -1142,7 +1444,7 @@
                 showTab();
             }
         } else if (m.type === 'picked') {
-            sendFiles([...opt.files, m.path]);
+            sendFiles([...new Set([...opt.files, ...m.paths])]);
         } else if (m.type === 'theme') {
             themeSetting = m.theme;
             render();
@@ -1154,6 +1456,6 @@
             status(m.text);
         }
     });
-    window.dataPlotter = { get opt() { return opt; }, get charts() { return charts; }, exportCanvas, parseTable, fmt, toPreset, get presets() { return presets; }, valueAt, crossings, get undo() { return undo; }, get redo() { return redo; }, get view() { return view; } }; // for tests
+    window.dataPlotter = { get opt() { return opt; }, get charts() { return charts; }, exportCanvas, parseTable, fmt, toPreset, get computed() { return computed; }, runComputed, get presets() { return presets; }, valueAt, crossings, get undo() { return undo; }, get redo() { return redo; }, get view() { return view; } }; // for tests
     vscode.postMessage({ type: 'ready' });
 })();

@@ -19,6 +19,11 @@ function activate(context) {
             if (!target) {
                 return vscode.window.showWarningMessage('Open or select a CSV file to plot.');
             }
+            // Open it the way a click on the file does, so the plot can be split and moved like any editor.
+            // That only works for the file types the plot view is registered for; anything else gets a plain panel.
+            if (/\.(csv|tsv|dat|txt|xvg)$/i.test(target.fsPath)) {
+                return vscode.commands.executeCommand('vscode.openWith', target, VIEW).then(undefined, () => openPlot(target, media));
+            }
             openPlot(target, media);
         }),
         vscode.commands.registerCommand('dataPlotter.toggleDefault', toggleDefaultEditor),
@@ -32,7 +37,7 @@ function activate(context) {
                     setTimeout(() => panel.active && vscode.commands.executeCommand('workbench.action.keepEditor'), 150);
                 }
             },
-            { webviewOptions: { retainContextWhenHidden: true } }
+            { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: true } // several: Split Right works
         ),
         vscode.workspace.onDidChangeConfiguration((e) => {
             if (e.affectsConfiguration('dataPlotter.theme')) {
@@ -187,11 +192,11 @@ function openPlot(uri, media, existingPanel) {
                 break;
             case 'pickFile': {
                 const picked = await vscode.window.showOpenDialog({
-                    canSelectMany: false,
+                    canSelectMany: true,
                     defaultUri: vscode.Uri.file(path.dirname(main)),
-                    filters: { Data: ['csv', 'tsv', 'dat', 'txt'], All: ['*'] }
+                    filters: { Data: ['csv', 'tsv', 'dat', 'txt', 'xvg'], All: ['*'] }
                 });
-                if (picked && picked[0]) view.postMessage({ type: 'picked', path: picked[0].fsPath });
+                if (picked && picked.length) view.postMessage({ type: 'picked', paths: picked.map((p) => p.fsPath) });
                 break;
             }
             case 'live':

@@ -2,7 +2,7 @@
   "name": "data-plotter",
   "displayName": "Data Plotter",
   "description": "Open a CSV file as a plot: first column is X, the rest are Y.",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "publisher": "harsh-patches",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/harsh-patches/data-plotter" },
@@ -18,10 +18,10 @@
     ],
     "menus": {
       "explorer/context": [
-        { "command": "dataPlotter.plot", "when": "resourceExtname =~ /^\\.(csv|tsv|dat|txt)$/i", "group": "navigation@9" }
+        { "command": "dataPlotter.plot", "when": "resourceExtname =~ /^\\.(csv|tsv|dat|txt|xvg)$/i", "group": "navigation@9" }
       ],
       "editor/title": [
-        { "command": "dataPlotter.plot", "when": "resourceExtname =~ /^\\.(csv|tsv|dat)$/i && activeCustomEditorId != 'dataPlotter.plot'", "group": "navigation" }
+        { "command": "dataPlotter.plot", "when": "resourceExtname =~ /^\\.(csv|tsv|dat|xvg)$/i && activeCustomEditorId != 'dataPlotter.plot'", "group": "navigation" }
       ]
     },
     "keybindings": [
@@ -35,7 +35,8 @@
           { "filenamePattern": "*.csv" },
           { "filenamePattern": "*.tsv" },
           { "filenamePattern": "*.dat" },
-          { "filenamePattern": "*.txt" }
+          { "filenamePattern": "*.txt" },
+          { "filenamePattern": "*.xvg" }
         ],
         "priority": "option"
       }

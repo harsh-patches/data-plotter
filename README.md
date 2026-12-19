@@ -4,8 +4,9 @@ Open a CSV file as a plot in VS Code. Small on purpose: plain JavaScript, no bui
 
 ## Open a plot
 
-- Right-click a `.csv` / `.tsv` / `.dat` / `.txt` file → **Data Plotter: Plot File**, or press `Ctrl+Alt+P` with the file open.
+- Right-click a `.csv` / `.tsv` / `.dat` / `.txt` / `.xvg` file → **Data Plotter: Plot File**, or press `Ctrl+Alt+P` with the file open.
 - Or **Open With… → Data Plotter Plot**.
+- A plot is an editor tab like any other: **Split Right** and dragging it beside a file both work.
 - To make a normal click on a CSV open the plot, run **Data Plotter: Open CSV Files as Plots by Default (toggle)** from the Command Palette. Run it again to go back.
 
 ## What gets plotted
@@ -13,6 +14,8 @@ Open a CSV file as a plot in VS Code. Small on purpose: plain JavaScript, no bui
 - The first column is X, every other column is Y. A file with one column is plotted against its row index (from 0).
 - Columns without numbers are ignored.
 - Comma, tab, semicolon and space separated files work, with or without a header line (including the `# a,b,c` header `numpy.savetxt` writes). Columns without a header are named `col1`, `col2`, …
+- Lines starting with `#` or `%` are comments. Lines of notes above the table (as data loggers write) and a second header row of units are skipped.
+- GROMACS `.xvg` files: `@` lines are skipped and the axis label and legends become the column names.
 
 ## On the plot
 
@@ -20,6 +23,8 @@ Open a CSV file as a plot in VS Code. Small on purpose: plain JavaScript, no bui
 |---|---|
 | Move the mouse | Cursor line, a ring on each series, values in the legend |
 | Drag sideways | Zoom into that X range (all subplots together) |
+| Drag diagonally | Zoom into the box: X and Y. On subplots, each one zooms to the same proportion of its own Y range |
+| Mouse wheel, or pinch on a trackpad | Zoom X in and out around the cursor |
 | Double-click | Back to the full range |
 | Click a legend entry | Hide / show that series |
 | `Ctrl+Z` / `Ctrl+Y` (`Cmd` on a Mac) | Undo / redo the last change to the options, marks included |
@@ -40,7 +45,7 @@ Open a CSV file as a plot in VS Code. Small on purpose: plain JavaScript, no bui
 | **Save ▸ Save as preset…** | Keeps the current options under a name, for other files. The list shows the presets you have: choose one to replace it, or type a new name |
 | **Save ▸ Save image…** | The plot as a PNG file, with title and legend |
 
-Images are laid out as on screen, with 1, 2, 4 or 6 times its pixels (Options ▸ Layout ▸ Image resolution, 2× unless changed). Higher stays sharp when enlarged or printed and makes a bigger file.
+Images are laid out as on screen, with 1, 2, 4, 6 or 8 times its pixels (Options ▸ Layout ▸ Image resolution, 2× unless changed). Higher stays sharp when enlarged or printed and makes a bigger file; 8× of a large window takes a few seconds.
 
 The View button is highlighted while Live or Mark is on. The number of rows is shown on the right.
 
@@ -60,16 +65,16 @@ Changes apply at once and are saved a moment later (see *Saved options*). **Undo
 
 - **X axis**: any column, or Row index.
 - **Y columns**: tick the ones to draw; Select all / Select none.
-- **Add columns from another file**: its columns appear as extra Y choices. They are drawn against that file's own X values (its column with the same name as X, otherwise its first column), so the two files need not have the same samples.
-- **Computed columns**: a name and a formula using column names and maths, e.g. `position * 2`, `sqrt(a*a + b*b)`, `col("my column") - 1`. Tick the new column under Y.
+- **Add columns from another file**: choose one or several files; their columns appear as extra Y choices. They are drawn against that file's own X values (its column with the same name as X, otherwise its first column), so the files need not have the same samples.
+- **Computed columns**: a name and a formula. A column that works is plotted at once, and can also be chosen as the X axis. See *Formulas* below.
 
 ### Layout
 
 - Title.
 - **Subplots**: one plot, stacked, side by side, or grid. Subplots that do not fit side by side continue on the next row.
-- **Groups**: each group is one subplot with its own series, title, X / Y labels and X / Y range. A series can be in several groups; series in no group get a subplot of their own.
+- **Groups**: each group is one subplot with its own series, X axis, title, X / Y labels and X / Y range. A subplot with a different X axis zooms by the same proportion as the others; its cursor is its own, and marks are not drawn on it. A series can be in several groups; series in no group get a subplot of their own.
 - Legend on / off, values under the cursor in the legend, cursor on / off.
-- **Image resolution** for saved and copied images: 1×, 2×, 4× or 6× the size on screen.
+- **Image resolution** for saved and copied images: 1×, 2×, 4×, 6× or 8× the size on screen.
 
 ### Lines
 
@@ -81,6 +86,34 @@ Changes apply at once and are saved a moment later (see *Saved options*). **Undo
 ### Series
 
 For each Y column: colour, label, line width (default 2), opacity, and a marker at every sample (circle, square, triangle, diamond, cross, plus).
+
+## Formulas
+
+A formula is worked out for every row of the open file. In Options ▸ Data, **What can I write in a formula?** shows this list.
+
+| Write | Meaning |
+|---|---|
+| `position * 2`, `sqrt(a**2 + b**2)` | Arithmetic on columns: `+ - * /`, `**` for powers, brackets |
+| `sin cos tan asin acos atan exp log log10 log2 sqrt abs sign round floor ceil hypot` …, `PI`, `E` | Maths functions and constants |
+| `x > 0 ? x : 0` | A condition: `x` where it is positive, otherwise 0 |
+| `col("my column")` | A column whose name has spaces or symbols |
+| `mean(y)` `std(y)` `sum(y)` `min(y)` `max(y)` `median(y)` | One number from the whole column (`average` also works for `mean`) |
+| `norm(y)` | The column scaled to 0 … 1 |
+| `cumsum(y)`, `diff(y)` | Running total; change from the row before |
+| `smooth(y, 20)` | Average over 20 neighbouring rows |
+| `shift(y, 3)` | The column moved down by 3 rows |
+| `gradient(y, x)`, `integral(y, x)` | Derivative, and running integral from 0. Without `x`, the X axis is used |
+| `row`, `linspace(0, 10)` | Row number from 0; evenly spaced values from 0 to 10 |
+| `col("other.csv::name")` | A column of another added file |
+
+Examples: `signal / max(signal)`, `position - mean(position)`, `gradient(position, time)`, `smooth(signal, 20)`, `exp(-time / 9)` for a theory curve, `row * 0.01` to make a time axis for a file that has none.
+
+- A name followed by `(` is the function; without it, it is the column. So a column may be called `max` or `log`: `max(max)` is the largest value of the column `max`.
+- `min(a, b)` and `max(a, b)` with several values keep their usual meaning: the smaller or larger of them, row by row.
+- `std` divides by the number of values, like numpy. Empty cells are skipped by the functions that give one number, and stay empty elsewhere.
+- A formula can use the computed columns listed above it.
+- A column from another file is read at the open file's X values. Where the other file has no sample exactly there, the value comes from the straight line between its two nearest samples, the same line the plot draws. Outside the other file's range the result is empty.
+- A formula is a JavaScript expression, so anything valid there works.
 
 ## Saved options
 
@@ -111,5 +144,7 @@ npx @vscode/vsce package
 - `media/plot.html`, `media/plot.css` — the page.
 
 ## Credits
+
+Inspired by [VSPlotter](https://gitlab.com/rafyarvelo/vsplotter) by Rafy Arvelo.
 
 Plots are drawn with [uPlot](https://github.com/leeoniya/uPlot) (MIT). Toolbar icons are [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft (CC BY 4.0). Licence texts are in `THIRD-PARTY-NOTICES.md`. The extension icon is original to this project.

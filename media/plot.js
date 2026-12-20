@@ -19,6 +19,7 @@
     let charts = [];
     let view = null; // {min, max} while zoomed in, null at the home range
     let live = false;
+    let hover = null; // the subplot the mouse is over
     let dragChart = null; // the subplot a drag started on
     let markDown = null; // where the mouse went down, to tell a click from a zoom drag
     let marking = false; // "Mark" in the toolbar: a click on the plot pins a vertical line there
@@ -139,8 +140,9 @@
     }
 
     // ---------------------------------------------------------------- computed columns
-    // A formula is a JavaScript expression worked out row by row: `position * 2`, `sqrt(a**2 + b**2)`, `x > 0 ? x : 0`.
-    // On top of that, the functions below take whole columns, so `y / max(y)` or `gradient(y, x)` work too.
+    // A formula is worked out row by row: `position * 2`, `sqrt(a**2 + b**2)`, `where(x > 0, x, 0)`.
+    // On top of that, the functions in FUNCS take whole columns, so `y / max(y)` or `gradient(y, x)` work too.
+    // Names and behaviour follow numpy wherever numpy has the function.
     // A name followed by "(" is a function, without it a column, so a column may be called `max` or `log`.
 
     const finite = (a) => Array.prototype.filter.call(a, (v) => v === v);
@@ -163,7 +165,8 @@
             const f = finite(a).sort((p, q) => p - q);
             return f.length % 2 ? f[f.length >> 1] : (f[f.length / 2 - 1] + f[f.length / 2]) / 2;
         },
-        norm: (a) => {
+        norm: (a) => Math.sqrt(total(a.map((v) => v * v))), // length of the column as a vector, as numpy.linalg.norm
+        normalize: (a) => {
             const lo = least(a);
             const span = most(a) - lo;
             return a.map((v) => (v - lo) / span); // 0 … 1
@@ -189,12 +192,16 @@
                 return (sums[hi] - sums[lo]) / (counts[hi] - counts[lo]);
             });
         },
-        /** dy/dx from the rows before and after (from one side at the two ends). */
+        /** dy/dx exactly as numpy.gradient(y, x): second order inside, also for uneven spacing; one-sided at the two ends. */
         gradient: (y, x) =>
             y.map((_, i) => {
-                const p = Math.max(i - 1, 0);
-                const q = Math.min(i + 1, y.length - 1);
-                return (y[q] - y[p]) / (x[q] - x[p]);
+                if (i === 0 || i === y.length - 1) {
+                    const j = i ? i - 1 : Math.min(1, y.length - 1);
+                    return (y[j] - y[i]) / (x[j] - x[i]);
+                }
+                const before = x[i] - x[i - 1];
+                const after = x[i + 1] - x[i];
+                return (before * before * y[i + 1] + (after * after - before * before) * y[i] - after * after * y[i - 1]) / (before * after * (before + after));
             }),
         /** Running integral of y over x by the trapezium rule, starting at 0. */
         integral: (y, x) => {
@@ -205,7 +212,26 @@
             });
         }
     };
-    const MATHS = Object.getOwnPropertyNames(Math).join(',');
+    /** What a formula can use row by row, under numpy's names. */
+    const SCALAR = {
+        pi: Math.PI, e: Math.E,
+        sin: Math.sin, cos: Math.cos, tan: Math.tan, arcsin: Math.asin, arccos: Math.acos, arctan: Math.atan, arctan2: Math.atan2,
+        sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh, arcsinh: Math.asinh, arccosh: Math.acosh, arctanh: Math.atanh,
+        exp: Math.exp, expm1: Math.expm1, log: Math.log, log10: Math.log10, log2: Math.log2, log1p: Math.log1p,
+        sqrt: Math.sqrt, cbrt: Math.cbrt, power: Math.pow, hypot: Math.hypot,
+        abs: Math.abs, sign: Math.sign, floor: Math.floor, ceil: Math.ceil, trunc: Math.trunc,
+        degrees: (x) => (x * 180) / Math.PI, radians: (x) => (x * Math.PI) / 180,
+        min: Math.min, max: Math.max,
+        mod: (a, b) => a - b * Math.floor(a / b), // the sign of b, as in Python; the % operator keeps the sign of a
+        where: (test, a, b) => (test ? a : b),
+        /** Halves go to the even neighbour, as numpy does: round(2.5) is 2. A second value gives decimals. */
+        round: (x, places = 0) => {
+            const f = Math.pow(10, places);
+            const r = Math.round(x * f);
+            return (Math.abs((x * f) % 1) === 0.5 && r % 2 ? r - 1 : r) / f;
+        }
+    };
+    const SCALARS = Object.keys(SCALAR).join(',');
 
     /** Index of the ")" that closes the "(" just before position i. */
     function closeParen(s, i) {
@@ -316,9 +342,16 @@
     }
     /** A formula -> one value per row of the main file. */
     function evaluate(expr, ctx) {
+        const bare = expr.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, '""'); // without the text inside quotes
+        if (bare.includes('^')) {
+            throw new Error('write ** for "to the power of", not ^');
+        }
+        if (bare.includes('//')) {
+            throw new Error('write floor(a / b), not a // b');
+        }
         const own = { ...ctx, T: [] };
         const out = new Float64Array(ctx.n);
-        new Function('$C', '$T', '$n', '$out', 'const {' + MATHS + '} = Math; for (let $i = 0; $i < $n; $i++) { $out[$i] = (' + rewrite(expr, own) + '); }')(ctx.C, own.T, ctx.n, out);
+        new Function('$C', '$T', '$n', '$out', '$F', 'const {' + SCALARS + '} = $F; for (let $i = 0; $i < $n; $i++) { $out[$i] = (' + rewrite(expr, own) + '); }')(ctx.C, own.T, ctx.n, out, SCALAR);
         return out;
     }
     /** Evaluate opt.computed over the main file, in order, so a formula can use the computed columns above it. */
@@ -412,7 +445,7 @@
                 delete g.x;
             }
         });
-        opt.lines = (opt.lines || []).filter((l) => l && (l.axis === 'x' || l.axis === 'y'));
+        opt.lines = (opt.lines || []).filter((l) => l && l.col);
     }
     const styleOf = (key) => opt.style[key] || {};
     const labelOf = (key) => styleOf(key).label || key.replace(SEP, ': ');
@@ -550,11 +583,15 @@
         return out;
     }
     const xName = (key = opt.x) => (key === ROW ? 'index' : key);
-    const pinned = () => (opt.legend ? opt.lines.find((l) => l.axis === 'x' && l.legend && l.value != null) : null);
+    // A line is "column = value". On a subplot whose X axis is that column it is vertical, where the column is
+    // plotted it is horizontal, elsewhere it is not drawn. ANY_Y stands for "whatever is on the Y axis".
+    const ANY_Y = '#y';
+    const lineAxis = (u, l) => (l.col === u.xKey ? 'x' : l.col === ANY_Y || u.keys.includes(l.col) ? 'y' : null);
+    const pinnedFor = (xKey) => (opt.legend ? opt.lines.find((l) => l.col === xKey && l.legend && l.value != null) : null);
 
     /** The lines from the Lines tab, drawn over a finished plot, with the values where they meet each series. */
     function drawLines(u) {
-        const lines = opt.lines.filter((l) => l.value != null);
+        const lines = opt.lines.filter((l) => l.value != null && lineAxis(u, l));
         u.over.querySelectorAll('.line-x').forEach((b) => b.remove());
         if (!lines.length) {
             return;
@@ -611,10 +648,7 @@
         for (const line of lines) {
             const color = line.color || t.mark;
             const v = line.value;
-            if (line.axis === 'x') {
-                if (u.ownX) {
-                    continue; // an X value of the main axis means nothing on this subplot's own axis
-                }
+            if (lineAxis(u, line) === 'x') {
                 const px = Math.round(u.valToPos(v, 'x', true));
                 if (!inside(px, b.left, right)) {
                     continue;
@@ -622,7 +656,7 @@
                 const flip = px > right - 90 * s;
                 rule(px, b.top, px, b.top + b.height, color);
                 handle(line, (px - b.left) / s, b.height / s - 9);
-                tag(line.label || xName() + ' = ' + fmt(v, d), px + (flip ? -5 : 5) * s, b.top + 3 * s, color, flip ? 'right' : 'left', 'top');
+                tag(line.label || xName(u.xKey) + ' = ' + fmt(v, d), px + (flip ? -5 : 5) * s, b.top + 3 * s, color, flip ? 'right' : 'left', 'top');
                 shown.forEach((on, i) => {
                     const y = on && line.values ? valueAt(xs, u.data[i], v, u.span) : null;
                     const py = y == null ? NaN : u.valToPos(y, 'y', true);
@@ -638,7 +672,7 @@
                 }
                 rule(b.left, py, right, py, color);
                 handle(line, 9, (py - b.top) / s);
-                tag(line.label || 'y = ' + fmt(v, d), right - 4 * s, py - 3 * s, color, 'right', 'bottom');
+                tag(line.label || (line.col === ANY_Y ? 'y' : labelOf(line.col)) + ' = ' + fmt(v, d), right - 4 * s, py - 3 * s, color, 'right', 'bottom');
                 const [i0, i1] = u.series[0].idxs || [0, xs.length - 1];
                 shown.forEach((on, i) => {
                     const hits = on && line.values ? crossings(xs, u.data[i], v, Math.max(i0 - 1, 0), Math.min(i1 + 1, xs.length - 1), u.span) : [];
@@ -656,8 +690,8 @@
     }
     /** With a line marked "in legend", the legend shows the values at that X whenever the cursor is not giving its own. */
     function pinLegend(u) {
-        const pin = pinned();
-        if (!pin || u.ownX || (opt.liveLegend && !u.still && u.cursor.idx != null)) {
+        const pin = pinnedFor(u.xKey);
+        if (!pin || (opt.liveLegend && !u.still && u.cursor.idx != null)) {
             return;
         }
         const rows = [...u.root.querySelectorAll('.u-legend .u-series')];
@@ -756,7 +790,7 @@
         const yRange = (u, min, max) => (view && view.fy ? view.fy.map((f) => lerp(yHome(...fullY()), f, opt.yLog)) : yHome(min, max));
         const yName = panel.yLabel || opt.yLabel || (ordered.length <= 3 ? ordered.map((s) => labelOf(s.key)).join(', ') : '');
         const labelChars = Math.max(xName(xKey).length, ...ordered.map((s) => labelOf(s.key).length));
-        const values = (!ownX && !!pinned()) || (opt.liveLegend && !still); // does the legend carry numbers?
+        const values = !!pinnedFor(xKey) || (opt.liveLegend && !still); // does the legend carry numbers?
         const valChars = values ? Math.max(d + 7, 12) + 1 : 0;
         host.style.setProperty('--val', valChars + 'ch');
         host.style.setProperty('--cell', Math.min(labelChars, 40) + valChars + 7 + 'ch');
@@ -788,7 +822,6 @@
                 legend: { show: opt.legend, live: values },
                 cursor: {
                     show: opt.cursor && !still,
-                    sync: still || ownX ? undefined : { key: 'data-plotter' },
                     // a sideways drag selects an X range; one that also moves this far up or down selects a box
                     drag: { x: true, y: true, uni: BOX_DRAG, setScale: false },
                     // the point under the cursor: a ring in the series colour, filled with the background, so it stands out from the line
@@ -804,6 +837,17 @@
                 hooks: {
                     draw: [drawLines],
                     setLegend: [pinLegend],
+                    setCursor: [
+                        (self) => {
+                            // the other subplots show their cursor at the same place across and down, whatever their ranges or X axes
+                            if (hover !== self) {
+                                return;
+                            }
+                            const { left, top } = self.cursor;
+                            const { clientWidth: w, clientHeight: h } = self.over;
+                            charts.forEach((c) => c !== self && c.setCursor(left < 0 ? { left: -10, top: -10 } : { left: (left / w) * c.over.clientWidth, top: (top / h) * c.over.clientHeight }));
+                        }
+                    ],
                     setSelect: [
                         (self) => {
                             // the end of a drag: zoom to the selection ourselves, so every subplot follows
@@ -825,12 +869,16 @@
         );
         u.panel = panel;
         u.ownX = ownX;
+        u.xKey = xKey;
+        u.keys = ordered.map((s) => s.key);
         u.K = K;
         u.colors = [null, ...colors];
         u.span = tables.length > 1;
         u.still = still;
         if (!still) {
             // "Mark" in the toolbar: a click (not a drag) pins a vertical line at the sample under the cursor; a click on a line removes it
+            u.over.addEventListener('mouseenter', () => (hover = u));
+            u.over.addEventListener('mouseleave', () => hover === u && (hover = null)); // after uPlot's own handler has hidden the cursors
             u.over.addEventListener('mousedown', (e) => {
                 markDown = [e.clientX, e.clientY];
                 dragChart = u;
@@ -852,16 +900,16 @@
             }, { passive: false });
             u.over.addEventListener('click', (e) => {
                 const i = u.cursor.idx;
-                if (!marking || u.ownX || i == null || !markDown || Math.abs(e.clientX - markDown[0]) + Math.abs(e.clientY - markDown[1]) > 4) {
+                if (!marking || i == null || !markDown || Math.abs(e.clientX - markDown[0]) + Math.abs(e.clientY - markDown[1]) > 4) {
                     return;
                 }
                 // A second click on the same sample (or on the line) takes the mark away again, so a double-click leaves none.
                 const x = u.data[0][i];
-                const near = opt.lines.findIndex((l) => l.axis === 'x' && l.value != null && (l.value === x || Math.abs(u.valToPos(l.value, 'x') - u.cursor.left) < 6));
+                const near = opt.lines.findIndex((l) => l.col === xKey && l.value != null && (l.value === x || Math.abs(u.valToPos(l.value, 'x') - u.cursor.left) < 6));
                 if (near >= 0) {
                     opt.lines.splice(near, 1);
                 } else {
-                    opt.lines.push({ axis: 'x', value: x, values: true, legend: !opt.lines.some((l) => l.legend) });
+                    opt.lines.push({ col: xKey, value: x, values: true, legend: !opt.lines.some((l) => l.col === xKey && l.legend) });
                 }
                 changed(!$('dialog').hidden);
             });
@@ -978,7 +1026,6 @@
         stage.firstChild.textContent = opt.title;
         document.body.appendChild(stage);
         const made = await draw(stage.lastChild, true, K);
-        const pin = pinned();
         await new Promise((r) => setTimeout(r, 80)); // let uPlot paint
         const canvas = document.createElement('canvas');
         canvas.width = W * s;
@@ -1016,6 +1063,7 @@
             const legendRows = [...u.root.querySelectorAll('.u-legend .u-series')];
             legendRows.forEach((row, r) => {
                 const i = u.series.length - legendRows.length + r;
+                const pin = pinnedFor(u.xKey);
                 if ((i === 0 && !pin) || row.classList.contains('u-off')) {
                     return; // the X entry carries no line; it is listed only to say which X the values belong to
                 }
@@ -1098,6 +1146,7 @@
         p.y = opt.y.map(pos).filter((i) => i >= 0);
         p.style = Object.fromEntries(Object.entries(opt.style).filter(([k]) => pos(k) >= 0).map(([k, st]) => [pos(k), st]));
         p.groups = opt.groups.map((g) => ({ ...g, keys: g.keys.map(pos).filter((i) => i >= 0), x: !g.x || g.x === ROW ? g.x : pos(g.x) }));
+        p.lines = opt.lines.map((l) => ({ ...l, col: l.col === ROW || l.col === ANY_Y ? l.col : pos(l.col) })).filter((l) => l.col !== -1);
         return p;
     }
     /** Options for the current file from a preset. Columns the preset does not know are plotted with default style. */
@@ -1113,6 +1162,7 @@
         }
         o.style = Object.fromEntries(Object.entries(p.style || {}).filter(([i]) => names[i] !== undefined).map(([i, st]) => [names[i], st]));
         o.groups = (p.groups || []).map((g) => ({ ...g, keys: at(g.keys), x: typeof g.x === 'number' ? names[g.x] : g.x }));
+        o.lines = (p.lines || []).map((l) => ({ ...l, col: typeof l.col === 'number' ? names[l.col] : l.col })).filter((l) => l.col !== undefined);
         o.preset = name;
         return o;
     }
@@ -1182,19 +1232,28 @@
 
     let helpOpen = false;
     const HELP = [
-        ['position * 2    sqrt(a**2 + b**2)', 'arithmetic on columns, worked out row by row'],
-        ['sin cos tan exp log log10 sqrt abs round floor …   PI  E', 'the usual maths functions and constants'],
-        ['x > 0 ? x : 0', 'a condition: x where it is positive, otherwise 0'],
-        ['col("my column")', 'a column whose name has spaces or symbols'],
-        ['mean(y)  std(y)  sum(y)  min(y)  max(y)  median(y)', 'one number from the whole column, e.g.  y - mean(y)'],
-        ['norm(y)', 'the column scaled to 0 … 1'],
-        ['cumsum(y)    diff(y)', 'running total; change from the row before'],
-        ['smooth(y, 20)', 'average over 20 neighbouring rows'],
-        ['shift(y, 3)', 'the column moved down by 3 rows'],
-        ['gradient(y, x)    integral(y, x)', 'derivative and running integral; x is the X axis if left out'],
-        ['row    linspace(0, 10)', 'row number from 0; evenly spaced values from 0 to 10'],
-        ['max(max)', 'a name followed by ( is the function, without it the column'],
-        ['col("other.csv::name")', 'a column of another added file, read at this file\'s X values']
+        ['Columns', [
+            ['position', 'a column by its name'],
+            ['col("my column")', 'a name with spaces or symbols'],
+            ['col("other.csv::name")', 'a column of another added file']]],
+        ['Row values', [
+            ['row', 'row number, from 0'],
+            ['linspace(0, 10)', 'evenly spaced from 0 to 10']]],
+        ['Arithmetic', [
+            ['+  -  *  /  %  **  ( )', '** is "to the power of"'],
+            ['sin cos tan arcsin arccos arctan arctan2', ''],
+            ['sinh cosh tanh arcsinh arccosh arctanh', ''],
+            ['exp expm1 log log10 log2 log1p sqrt cbrt power hypot', ''],
+            ['abs sign round floor ceil trunc degrees radians mod', ''],
+            ['min(a, b)  max(a, b)  pi  e', '']]],
+        ['One number from one column', [
+            ['mean std sum min max median norm', 'e.g.  y - mean(y)']]],
+        ['A value for every row', [
+            ['normalize cumsum diff', ''],
+            ['smooth(y, 20)  shift(y, 3)', 'average of 20 rows; moved down 3 rows'],
+            ['gradient(y, x)  integral(y, x)', 'x is the X axis if left out']]],
+        ['Condition', [
+            ['where(x > 0, x, 0)', 'x where it is positive, otherwise 0']]]
     ];
     /** Change the name or formula of a computed column; one that starts working is ticked under Y at once. */
     function setComputed(c, key, value) {
@@ -1238,7 +1297,12 @@
                 el('div', { className: 'row' }, el('button', { onclick: () => (opt.computed.push({ name: '', expr: '' }), showTab()) }, 'Add computed column')),
                 el('details', { className: 'help', open: helpOpen, ontoggle: (e) => (helpOpen = e.target.open) },
                     el('summary', {}, 'What can I write in a formula?'),
-                    el('table', {}, HELP.map(([code, means]) => el('tr', {}, el('td', {}, el('code', {}, code)), el('td', {}, means)))),
+                    el('table', {}, HELP.flatMap(([group, rows]) => [
+                        el('tr', {}, el('th', { colSpan: 2 }, group)),
+                        ...rows.map(([code, means]) => el('tr', {}, el('td', {}, el('code', {}, code)), el('td', {}, means)))
+                    ])),
+                    el('div', { className: 'hint' }, 'A name followed by ( is the function, without it the column. Functions behave as in numpy. Full details: ',
+                        el('a', { href: 'https://github.com/harsh-patches/data-plotter#formulas' }, 'README on GitHub')),
                     files.length > 1
                         ? el('div', { className: 'hint' }, 'Columns of the other files: ',
                             files.slice(1).flatMap((f) => f.table.names.map((n) => el('code', {}, 'col("' + f.name + SEP + n + '") '))))
@@ -1318,22 +1382,28 @@
             ];
         }
     };
-    TABS.Lines = () => [
-        opt.lines.map((l, i) =>
-            el('div', { className: 'row' },
-                select(l.axis, [['x', 'Vertical, X ='], ['y', 'Horizontal, Y =']], (v) => ((l.axis = v), delete l.legend), true),
-                number(l.value, (v) => (l.value = v), 'value'),
-                text(l.label, (v) => (l.label = v), 'label (optional)'),
-                colour(l.color || THEMES[theme()].mark, (v) => (l.color = v), 'Line colour'),
-                check('values', l.values, (on) => (l.values = on)),
-                Object.assign(check('in legend', l.legend, (on) => (opt.lines.forEach((o) => delete o.legend), on && (l.legend = true)), true),
-                    { style: l.axis === 'x' ? '' : 'visibility:hidden' }), // kept in place for Y lines so the columns line up
-                el('button', { title: 'Remove this line', onclick: () => (opt.lines.splice(i, 1), changed(true)) }, '✕'))),
-        el('div', { className: 'row' }, el('button', { onclick: () => (opt.lines.push({ axis: 'x', value: null, values: true }), showTab()) }, 'Add line')),
-        el('div', { className: 'hint' }, '"values" writes the number where the line meets each series: the Y value beside a vertical line, the X value above a horizontal one (worked out between the two nearest samples). ' +
-            '"in legend" makes the legend show the values at that X whenever the cursor is off the plot, and in saved images. ' +
-            'Mark in the toolbar adds a vertical line with a click on the plot; a click on the line removes it.')
-    ];
+    TABS.Lines = () => {
+        const xAxes = [opt.x, ...opt.groups.map((g) => g.x).filter(Boolean)]; // a line on one of these is vertical somewhere
+        const columns = [[ROW, 'Row index'], ...allKeys().map((k) => [k, k.replace(SEP, ': ')]), [ANY_Y, 'any Y axis']];
+        return [
+            opt.lines.map((l, i) =>
+                el('div', { className: 'row' },
+                    select(l.col, columns, (v) => ((l.col = v), delete l.legend), true),
+                    '=',
+                    number(l.value, (v) => (l.value = v), 'value'),
+                    text(l.label, (v) => (l.label = v), 'label (optional)'),
+                    colour(l.color || THEMES[theme()].mark, (v) => (l.color = v), 'Line colour'),
+                    check('values', l.values, (on) => (l.values = on)),
+                    Object.assign(check('in legend', l.legend, (on) => (opt.lines.forEach((o) => o.col === l.col && delete o.legend), on && (l.legend = true)), true),
+                        { style: xAxes.includes(l.col) ? '' : 'visibility:hidden' }), // kept in place so the rows line up
+                    el('button', { title: 'Remove this line', onclick: () => (opt.lines.splice(i, 1), changed(true)) }, '✕'))),
+            el('div', { className: 'row' }, el('button', { onclick: () => (opt.lines.push({ col: opt.x, value: null, values: true }), showTab()) }, 'Add line')),
+            el('div', { className: 'hint' }, 'A line marks one value of a column. It is drawn upright on a plot that has the column as its X axis, level on a plot that shows the column, and not at all elsewhere. ' +
+                '"values" writes the number where the line meets each series (worked out between the two nearest samples). ' +
+                '"in legend" makes the legend show the values at that X whenever the cursor is off the plot, and in saved images. ' +
+                'Mark in the toolbar adds a line with a click on any plot; a click on the line removes it.')
+        ];
+    };
     function showTab() {
         $('b-undo').disabled = !undo.length;
         $('tabs').replaceChildren(...Object.keys(TABS).sort().map((name) =>

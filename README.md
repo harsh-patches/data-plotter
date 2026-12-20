@@ -21,7 +21,7 @@ Open a CSV file as a plot in VS Code. Small on purpose: plain JavaScript, no bui
 
 | Action | Result |
 |---|---|
-| Move the mouse | Cursor line, a ring on each series, values in the legend |
+| Move the mouse | Cursor line, a ring on each series, values in the legend. Other subplots show their cursor at the same place across and down |
 | Drag sideways | Zoom into that X range (all subplots together) |
 | Drag diagonally | Zoom into the box: X and Y. On subplots, each one zooms to the same proportion of its own Y range |
 | Mouse wheel, or pinch on a trackpad | Zoom X in and out around the cursor |
@@ -72,16 +72,17 @@ Changes apply at once and are saved a moment later (see *Saved options*). **Undo
 
 - Title.
 - **Subplots**: one plot, stacked, side by side, or grid. Subplots that do not fit side by side continue on the next row.
-- **Groups**: each group is one subplot with its own series, X axis, title, X / Y labels and X / Y range. A subplot with a different X axis zooms by the same proportion as the others; its cursor is its own, and marks are not drawn on it. A series can be in several groups; series in no group get a subplot of their own.
+- **Groups**: each group is one subplot with its own series, X axis, title, X / Y labels and X / Y range. A subplot with a different X axis zooms by the same proportion as the others.
 - Legend on / off, values under the cursor in the legend, cursor on / off.
 - **Image resolution** for saved and copied images: 1×, 2×, 4×, 6× or 8× the size on screen.
 
 ### Lines
 
-- Vertical (`X =`) and horizontal (`Y =`) lines at any value, with an optional label and colour.
-- **values**: writes the number where the line meets each series: the Y value beside a vertical line, the X value above a horizontal one. Between two samples the value is interpolated linearly.
-- **in legend** (one vertical line): the legend shows the values at that X whenever the cursor is off the plot, and in saved images.
-- Lines appear on every subplot.
+- A line marks one value of a column: `time = 5`, `position = 0.5`. It is drawn upright on a plot that has the column as its X axis, level on a plot that shows the column, and not at all elsewhere. **any Y axis** draws a level line on every plot.
+- Optional label and colour.
+- **values**: writes the number where the line meets each series. Between two samples the value is interpolated linearly.
+- **in legend** (one line per X axis): the legend shows the values at that X whenever the cursor is off the plot, and in saved images.
+- **View ▸ Mark** adds such a line with a click on any plot, for that plot's X axis.
 
 ### Series
 
@@ -91,29 +92,41 @@ For each Y column: colour, label, line width (default 2), opacity, and a marker 
 
 A formula is worked out for every row of the open file. In Options ▸ Data, **What can I write in a formula?** shows this list.
 
-| Write | Meaning |
+| Group | Write |
 |---|---|
-| `position * 2`, `sqrt(a**2 + b**2)` | Arithmetic on columns: `+ - * /`, `**` for powers, brackets |
-| `sin cos tan asin acos atan exp log log10 log2 sqrt abs sign round floor ceil hypot` …, `PI`, `E` | Maths functions and constants |
-| `x > 0 ? x : 0` | A condition: `x` where it is positive, otherwise 0 |
-| `col("my column")` | A column whose name has spaces or symbols |
-| `mean(y)` `std(y)` `sum(y)` `min(y)` `max(y)` `median(y)` | One number from the whole column (`average` also works for `mean`) |
-| `norm(y)` | The column scaled to 0 … 1 |
-| `cumsum(y)`, `diff(y)` | Running total; change from the row before |
-| `smooth(y, 20)` | Average over 20 neighbouring rows |
-| `shift(y, 3)` | The column moved down by 3 rows |
-| `gradient(y, x)`, `integral(y, x)` | Derivative, and running integral from 0. Without `x`, the X axis is used |
-| `row`, `linspace(0, 10)` | Row number from 0; evenly spaced values from 0 to 10 |
-| `col("other.csv::name")` | A column of another added file |
+| Columns | `position` (by name), `col("my column")` (a name with spaces or symbols), `col("other.csv::name")` (a column of another added file) |
+| Row values | `row` (row number from 0), `linspace(0, 10)` (evenly spaced from 0 to 10) |
+| Arithmetic | `+ - * / %`, `**` for powers, brackets |
+| | `sin cos tan arcsin arccos arctan arctan2 sinh cosh tanh arcsinh arccosh arctanh` |
+| | `exp expm1 log log10 log2 log1p sqrt cbrt power hypot` |
+| | `abs sign round floor ceil trunc degrees radians mod` |
+| | `min(a, b)`, `max(a, b)`, `pi`, `e` |
+| One number from one column | `mean std sum min max median norm` |
+| A value for every row | `normalize cumsum diff smooth(y, 20) shift(y, 3) gradient(y, x) integral(y, x)` |
+| Condition | `where(x > 0, x, 0)` |
 
 Examples: `signal / max(signal)`, `position - mean(position)`, `gradient(position, time)`, `smooth(signal, 20)`, `exp(-time / 9)` for a theory curve, `row * 0.01` to make a time axis for a file that has none.
 
-- A name followed by `(` is the function; without it, it is the column. So a column may be called `max` or `log`: `max(max)` is the largest value of the column `max`.
-- `min(a, b)` and `max(a, b)` with several values keep their usual meaning: the smaller or larger of them, row by row.
-- `std` divides by the number of values, like numpy. Empty cells are skipped by the functions that give one number, and stay empty elsewhere.
-- A formula can use the computed columns listed above it.
-- A column from another file is read at the open file's X values. Where the other file has no sample exactly there, the value comes from the straight line between its two nearest samples, the same line the plot draws. Outside the other file's range the result is empty.
-- A formula is a JavaScript expression, so anything valid there works.
+A name followed by `(` is the function; without it, it is the column. So a column may be called `max` or `log`: `max(max)` is the largest value of the column `max`. A column called `e` or `pi` likewise wins over the constant, which is then still available as `exp(1)` or `arccos(-1)`.
+
+**Functions behave as in numpy.** `gradient` is `numpy.gradient`, `norm` is `numpy.linalg.norm`, `round` sends halves to the even number and takes decimals (`round(x, 2)`), `std` divides by the number of values, `log` is the natural logarithm, angles are in radians. Only these differ, or have no numpy function of that name:
+
+| Function | Behaviour |
+|---|---|
+| Empty cells | Skipped by the functions that give one number, as numpy's `nanmean`, `nansum`, … do. Elsewhere the result is empty in that row (for `diff` and `gradient` also in the rows next to it); `smooth` averages over it |
+| `diff(y)` | Keeps the column's length: the first row is empty (numpy returns one value fewer) |
+| `linspace(a, b)` | The number of values is always the file's number of rows |
+| `%` | Keeps the sign of the left side for negative numbers; `mod(a, b)` gives Python's result |
+| `^` and `//` | Not available: write `**` and `floor(a / b)` |
+| `normalize(y)` | `(y - min) / (max - min)`: the column scaled to 0 … 1 |
+| `smooth(y, n)` | Centred moving average, as pandas `rolling(n, center=True, min_periods=1).mean()`; an even `n` uses `n + 1` rows |
+| `shift(y, n)` | As pandas `shift`: moved down `n` rows, the first `n` empty |
+| `integral(y, x)` | Running integral by the trapezium rule from 0, as scipy `cumulative_trapezoid(y, x, initial=0)` |
+| `gradient(y)`, `integral(y)` | Without `x`, the plot's X axis is used |
+| `min(a, b)`, `max(a, b)` | With several values: the smaller or larger, row by row (numpy's `minimum`, `maximum`) |
+| `col("other.csv::name")` | Read at the open file's X values; between the other file's samples the value comes from the straight line joining them, outside its range the result is empty |
+
+A formula can use the computed columns listed above it.
 
 ## Saved options
 

@@ -1,6 +1,35 @@
 # Data Plotter
 
-Open a CSV file as a plot in VS Code. Small on purpose: plain JavaScript, no build step, no dependencies to install.
+Interactive plots of data files in VS Code, without a script. [Install from the Marketplace](https://marketplace.visualstudio.com/items?itemName=harsh-patches.data-plotter).
+
+Reads `.csv`, `.tsv`, `.dat`, `.txt` and `.xvg`: comma, tab, semicolon or space separated, with or without a header, `#` and `%` comments.
+
+![A noisy measurement, a smoothed computed column and a theory curve from a second file](https://raw.githubusercontent.com/harsh-patches/data-plotter/main/images/plot.png)
+
+- **Presets**: store a full set of options under a name and apply it to other files. A preset holds columns by position, series styles, axes, subplots, lines and image resolution.
+- **Defaults**: a file opens with the first column as X and the rest as Y. Any set of options can be saved as the default for new files. It is kept as a preset named Default, which can be replaced or deleted.
+- **Every option in the GUI**: columns, labels, colours, ranges, log scales and subplots are changed interactively. Changes are saved per file, with undo and redo.
+- **Several files**: add columns from other files to the same plot and use them in formulas. The files may have different sampling.
+- **Values**: the cursor reads all series on all subplots. Marks and reference lines show intersection values, also in the exported image.
+- **Zoom**: drag for X, box for X and Y, wheel or pinch. Applied to all subplots.
+- **Computed columns**: formulas with numpy names and behaviour (`gradient`, `integral`, `smooth`, `mean`, …).
+- **Export**: PNG file or clipboard, at 1× to 8× resolution.
+
+## Quick start
+
+1. Right-click a data file ▸ **Data Plotter: Plot File** (or `Ctrl+Alt+P` with the file open).
+2. Drag to zoom, double-click to reset.
+3. **Options** changes everything else.
+
+![Stacked subplots with a mark and its values](https://raw.githubusercontent.com/harsh-patches/data-plotter/main/images/subplots.png)
+
+![The Options dialog with a computed column and the formula sheet](https://raw.githubusercontent.com/harsh-patches/data-plotter/main/images/options.png)
+
+The pictures show synthetic data.
+
+## Reference
+
+The rest of this page describes every feature.
 
 ## Open a plot
 

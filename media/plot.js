@@ -513,6 +513,7 @@
             const home = homeX(u);
             // subplots on the main X axis share the same values; one with its own X axis gets the same proportion of its range
             const [lo, hi] = !view ? home : u.ownX || view.min == null ? view.fx.map((f) => lerp(home, f, opt.xLog)) : [view.min, view.max];
+            u.xr = [lo, hi];
             u.setScale('x', { min: lo, max: hi }); // uPlot then works out Y again, through each chart's yRange
         });
     }
@@ -786,8 +787,37 @@
             }
             return all;
         };
-        // Normally Y follows the data in view. After a box zoom it is a fixed part of the full Y range instead.
-        const yRange = (u, min, max) => (view && view.fy ? view.fy.map((f) => lerp(yHome(...fullY()), f, opt.yLog)) : yHome(min, max));
+        /**
+         * Smallest and largest Y between x0 and x1, counting one sample beyond each end: the line is drawn on to
+         * those two samples, so Y has to make room for them or the curve would run into the edge of the plot.
+         */
+        const viewY = (x0, x1) => {
+            const xs = data[0];
+            let i0 = 0;
+            let i1 = xs.length - 1;
+            while (i0 < i1 && xs[i0 + 1] < x0) i0++; // the last sample before the view (data is in X order)
+            while (i1 > i0 && xs[i1 - 1] > x1) i1--; // the first sample after it
+            let lo = Infinity;
+            let hi = -Infinity;
+            for (let s = 1; s < data.length; s++) {
+                const ys = data[s];
+                let a = i0;
+                let b = i1;
+                while (a > 0 && ys[a] == null) a--; // a series with gaps: on to its own nearest sample
+                while (b < ys.length - 1 && ys[b] == null) b++;
+                for (let i = a; i <= b; i++) {
+                    const v = ys[i];
+                    if (v != null && v === v) {
+                        v < lo && (lo = v);
+                        v > hi && (hi = v);
+                    }
+                }
+            }
+            return lo <= hi ? [lo, hi] : [null, null];
+        };
+        // Y follows the data in view. After a box zoom it is a fixed part of the full Y range instead.
+        const yRange = (u, min, max) =>
+            view && view.fy ? view.fy.map((f) => lerp(yHome(...fullY()), f, opt.yLog)) : view && u.xr ? yHome(...viewY(...u.xr)) : yHome(min, max);
         const yName = panel.yLabel || opt.yLabel || (ordered.length <= 3 ? ordered.map((s) => labelOf(s.key)).join(', ') : '');
         const labelChars = Math.max(xName(xKey).length, ...ordered.map((s) => labelOf(s.key).length));
         const values = !!pinnedFor(xKey) || (opt.liveLegend && !still); // does the legend carry numbers?
@@ -1240,7 +1270,7 @@
             ['row', 'row number, from 0'],
             ['linspace(0, 10)', 'evenly spaced from 0 to 10']]],
         ['Arithmetic', [
-            ['+  -  *  /  %  **  ( )', '** is "to the power of"'],
+            ['+  -  *  /  %  **  ( )', ''],
             ['sin cos tan arcsin arccos arctan arctan2', ''],
             ['sinh cosh tanh arcsinh arccosh arctanh', ''],
             ['exp expm1 log log10 log2 log1p sqrt cbrt power hypot', ''],
@@ -1301,13 +1331,12 @@
                         el('tr', {}, el('th', { colSpan: 2 }, group)),
                         ...rows.map(([code, means]) => el('tr', {}, el('td', {}, el('code', {}, code)), el('td', {}, means)))
                     ])),
-                    el('div', { className: 'hint' }, 'A name followed by ( is the function, without it the column. Functions behave as in numpy. Full details: ',
+                    el('div', { className: 'hint' }, 'A computed column can also be chosen as the X axis. A name followed by ( is the function, without it the column. Functions behave as in numpy. Full details: ',
                         el('a', { href: 'https://github.com/harsh-patches/data-plotter#formulas' }, 'README on GitHub')),
                     files.length > 1
                         ? el('div', { className: 'hint' }, 'Columns of the other files: ',
                             files.slice(1).flatMap((f) => f.table.names.map((n) => el('code', {}, 'col("' + f.name + SEP + n + '") '))))
-                        : null),
-                el('div', { className: 'hint' }, 'A new column is plotted as soon as its formula works; it can also be chosen as the X axis.')
+                        : null)
             ];
         },
         Series() {
@@ -1384,7 +1413,9 @@
     };
     TABS.Lines = () => {
         const xAxes = [opt.x, ...opt.groups.map((g) => g.x).filter(Boolean)]; // a line on one of these is vertical somewhere
-        const columns = [[ROW, 'Row index'], ...allKeys().map((k) => [k, k.replace(SEP, ': ')]), [ANY_Y, 'any Y axis']];
+        // only what is on a plot: the X axes in use, the ticked Y columns, and "any Y axis" (plus whatever a line already names)
+        const used = [...new Set([...xAxes, ...opt.y, ...opt.lines.map((l) => l.col)])].filter((k) => k !== ANY_Y);
+        const columns = [...used.map((k) => [k, k === ROW ? 'Row index' : k.replace(SEP, ': ')]), [ANY_Y, 'any Y axis']];
         return [
             opt.lines.map((l, i) =>
                 el('div', { className: 'row' },
